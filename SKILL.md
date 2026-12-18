@@ -57,22 +57,25 @@ Use the bundled HLAE script [agy_world_cam.js](./scripts/agy_world_cam.js) via `
    - Normal 1.0x POV segments: `tmix=frames=5:weights='1 2 4 2 1',fps=60`.
    - 3D Steadicam slow-mo (`0.50x–0.60x`): `tmix=frames=3:weights='1 2 1',fps=60`.
 2. **Lossless Velocity slow-mo on key kills**:
-   - With 300fps input, slow headshots / multi-kill finales to `0.30x–0.35x` (`90–105fps → 60fps`, `tmix=frames=2:weights='1 1'`) and match gunshot audio with chained `atempo=0.5,atempo=<spd/0.5>`.
+   - With 300fps input, slow headshots / multi-kill finales to `0.30x–0.35x` (`90–105fps → 60fps`, `tmix=frames=2:weights='1 1'`).
+   - **NEVER use `atempo` (WSOLA) on slow-mo gunshots/explosions**—it creates severe robotic/electric-mic buzzing. Instead, use **true tape-speed pitch drop**: `asetrate=<srcRate*spd>,aresample=48000:filter_size=64:kaiser_beta=10,highpass=f=50,lowpass=f=2200,volume=0.45` with `0.03s` micro-fades (`afade`).
    - Because `mirv_cmd addAtTick` is tick-exact, compute exact kill offsets via `(killTick - startTick) / 64.0`.
 3. **Clean Cinema Aesthetics (No Filler, No Harsh Flashes)**:
    - Never use 5x–6x Benny Hill fast-forwards through empty rotations—cut cleanly between actual gunfights.
    - Avoid full-screen `fadewhite`/`fadeblack` strobing and popping letterbox bars. Use full 16:9, natural crisp grading (`eq=contrast=1.07:saturation=1.14:gamma=0.99,unsharp=5:5:0.4:5:5:0.0,vignette=PI/7`), Virre-style bottom-left player nameplate, and smooth `0.20–0.26s` `xfade=transition=dissolve` + audio `acrossfade`.
-4. **Mix Real Gunshots + Beat-Synced BGM**:
+4. **Mix Real Gunshots + Beat-Synced BGM (Zero-Clipping Mastering)**:
    - Analyze BGM energy envelope (decode mono 8kHz PCM via FFmpeg) to locate the exact main Drop timestamp, then offset BGM `-ss` so the Drop lands directly on Round 1's first headshot.
-   - Mix real `audio.wav` gunshots (`volume=1.3`) with BGM (`volume=0.72`) through `amix` + `alimiter=limit=0.95`.
+   - Keep intermediate game audio lossless (`pcm_f32le` 48kHz). High-pass normal-speed gunshots (`highpass=f=95`, `volume=0.78`) so game rumble never clashes with BGM 808 bass.
+   - Duck BGM gently behind gunshots with `sidechaincompress=threshold=0.06:ratio=2.4:attack=8:release=140:makeup=1`, mix with `amix=inputs=2:duration=first:dropout_transition=0:normalize=0` (avoiding FFmpeg's default -6 dB auto-halving), and finish with a transparent lookahead limiter `alimiter=level_in=1.0:level_out=0.90:limit=0.89:attack=5:release=60:asc=1` + 320 kbps AAC.
 5. **Universal Timebase & Zero-B-Frame Export**:
    - Before `xfade`, normalize every input with `fps=60,settb=1/60000,format=yuv420p` and `aresample=48000` (prevents `xfade` fractional frame-rate mismatch errors).
    - Export with universal hardware-decoder-safe flags:
      `-c:v libx264 -profile:v main -level 4.2 -crf 17 -maxrate 18M -bufsize 36M -bf 0 -g 60 -fps_mode cfr -r 60 -pix_fmt yuv420p -c:a aac -b:a 256k -movflags +faststart`.
 
-## 5. Mandatory Visual Verification Before Delivery
+## 5. Mandatory Visual & Audio Verification Before Delivery
 
 Before handing any video to the user, always generate and inspect with `read_file`:
 
 1. **Full 1fps storyboard** (`fps=1,scale=480:270,tile=5x6`): Verify every second shows real action—no frozen world camera, no doorway clipping, no Steam toast overlays, no knife-running filler.
 2. **Consecutive 6-frame grid** (`select='between(n,0,5)',tile=3x2`): Verify zero alternating-frame flicker and zero double-exposed ghosting.
+3. **Full audio audit** (export temporary MP3 and listen via `read_file` + `volumedetect`): Verify zero slow-mo buzzing/static, clean gunshot/BGM balance, and `max_volume <= -0.5 dB` (zero clipping).
