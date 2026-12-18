@@ -1,0 +1,78 @@
+---
+name: cs2-highlight-editor
+description: >-
+  End-to-end Counter-Strike 2 (CS2) highlight montage workflow turning local `.dem`
+  replays (Perfect World / Valve / 5E) into silky 60fps cinema fragmovies using
+  demoparser2, HLAE 300fps deterministic offline rendering, world-space 3D Steadicam
+  camera orbits, Smoothie-style weighted frame blending, lossless velocity slow-mo,
+  real in-game gunshot audio, and beat-synced BGM. Use whenever the user asks to edit,
+  record, render, or add 3D camera movement to CS2 demo highlights.
+---
+
+# CS2 Highlight Editor (300fps Offline + 3D Steadicam Pipeline)
+
+Follow this battle-tested pipeline to produce smooth, zero-flicker, Virre/Smoothie-quality CS2 highlight videos from `.dem` files. Every rule below fixes a verified failure mode; see [troubleshooting.md](./references/troubleshooting.md) for root causes.
+
+## 1. Environment & Demo Parsing
+
+1. **Locate & unpack demos**:
+   - Perfect World (完美世界) demos live in `%APPDATA%\Wmpvp\demo\*.zip`. Extract `.dem` files to a working folder AND copy compatible `.dem` files into `<CS2>\game\csgo\` so `playdemo "<name>"` resolves cleanly.
+2. **Parse with `@laihoe/demoparser2` (Node.js)**:
+   - Always inspect `parseHeader(dem)` first and **skip outdated `patch_version` demos** (old patches hang CS2 on load).
+   - Identify the user's `steamid` (typically the player appearing across all provided demos) and extract their exact **`user_id`** via `parseTicks(dem, ['name', 'user_id', 'team_num'], [tick])`.
+   - **Never** use player name strings in `spec_player` (leading spaces / UTF-8 Chinese break console matching). Always lock spectator by integer slot: **`spec_player <user_id + 1>`**.
+   - Select compact, high-action highlights (fast 2K/3K/4K, multi-headshots, wallbangs, clutches). Record exact `kill.tick` for every kill (`tickRate = 64`).
+
+## 2. HLAE Offline 300fps Recording Setup
+
+1. **Ensure `ffmpeg.exe` is inside HLAE**:
+   - The official HLAE `.zip` release does **not** bundle `ffmpeg.exe`. Copy a working `ffmpeg.exe` into `<hlae>\ffmpeg\bin\ffmpeg.exe` before using `mirv_streams`.
+2. **Launch CS2 via Node.js `child_process.spawn` (never PowerShell `Start-Process -ArgumentList`)**:
+   - Pass `-customLoader -noGui -autoStart -hookDllPath "<hlae>\x64\AfxHookSource2.dll" -programPath "<cs2.exe>" -cmdLine "-steam -worldwide -insecure +sv_lan 1 -netconport 2121 -console -novid -window -w 1920 -h 1080"`.
+   - `-worldwide` skips the CN/Global server selector popup; `-insecure` is mandatory with HLAE; `-netconport 2121` enables reliable TCP control from Node.js.
+3. **Mandatory Stability ConVars (Zero Flicker / Zero Stutter)**:
+   - **`cl_demo_predict 0`** — **CRITICAL.** Disables CS2 TrueView client prediction, which otherwise causes violent alternating-frame camera jumping on Perfect World / SourceTV demos.
+   - `sv_cheats 1`, `r_low_latency 0`, `engine_no_focus_sleep 0`, `snd_mute_losefocus 0`, `snd_mix_async 0`, `spec_autodirector 0`, `demo_ui_mode 0`, `spec_show_xray 0`, `tv_nochat 1`, `cl_showfps 0`, `snd_musicvolume 0`.
+4. **Always use Deterministic Offline Rendering (`host_framerate 300` + `mirv_streams`)**:
+   - Never use real-time screen capture (`ddagrab` / OBS) for final renders: real-time capture introduces uneven frame pacing ("一顿一顿的") and breaks if windows overlap CS2.
+   - Configure `mirv_streams record screen enabled 1`, `mirv_streams record screen settings afxFfmpegYuv420p`, `mirv_streams record fps 300`, and `mirv_streams record startMovieWav 1` (for POV clips to capture sample-exact gunshots & headshot dinks).
+5. **Split Timed Actions into Separate `.cfg` Files**:
+   - Never put `;` inside quoted `mirv_cmd addAtTick` strings (Source 2 splits on `;` at parse time and triggers `quit` immediately).
+   - Write tiny `prep`, `start`, and `end` `.cfg` files in `<CS2>\game\csgo\cfg\` and schedule via `mirv_cmd addAtTick <tick> exec <file.cfg>`.
+6. **Keep POV Sessions Separate from 3D Orbit Sessions**:
+   - In CS2, `spec_mode 2` = In-Eye POV, `3` = Chase, `4` = Free-cam. Do not spam `spec_player`/`spec_mode` per frame, and record POV clips and 3D orbit clips in separate CS2 sessions to avoid camera-mode lockups.
+
+## 3. World-Space 3D Steadicam Camera Orbits
+
+Use the bundled HLAE script [agy_world_cam.js](./scripts/agy_world_cam.js) via `mirv_script_load`, then set the target player with `agy_world_target <steamid64>` and arm each shot with `agy_world_orbit <totalFrames> [startDeg] [endDeg] [startDist] [endDist] [startZ] [endZ]`:
+
+- **World-space anchor (zero mouse jitter)**: Locks `anchor.yaw` once on frame 0 and applies ultra-gentle low-pass tracking (`alpha = 0.015 @ 300fps`) to the player's body position only—never parent camera orbit angles to the player's live mouse aim.
+- **Deterministic frame stepping**: Advances `t = frameIdx / totalFrames` on every rendered 300fps frame—never use `Date.now()` or nonexistent `e.curTime`.
+- **QuickJS GC protection**: Keep `AdvancedfxConCommand` references attached to `globalThis[NS]` so QuickJS never garbage-collects registered commands.
+- **Action-only framing**: Time 3D orbits to real explosions, muzzle flashes, shell ejections, or weapon draws in open map areas (never empty running or doorway clips).
+
+## 4. Virre + Smoothie + Velocity Post-Production (FFmpeg)
+
+1. **Smoothie-style weighted motion blur (300fps → 60fps)**:
+   - Normal 1.0x POV segments: `tmix=frames=5:weights='1 2 4 2 1',fps=60`.
+   - 3D Steadicam slow-mo (`0.50x–0.60x`): `tmix=frames=3:weights='1 2 1',fps=60`.
+2. **Lossless Velocity slow-mo on key kills**:
+   - With 300fps input, slow headshots / multi-kill finales to `0.30x–0.35x` (`90–105fps → 60fps`, `tmix=frames=2:weights='1 1'`) and match gunshot audio with chained `atempo=0.5,atempo=<spd/0.5>`.
+   - Because `mirv_cmd addAtTick` is tick-exact, compute exact kill offsets via `(killTick - startTick) / 64.0`.
+3. **Clean Cinema Aesthetics (No Filler, No Harsh Flashes)**:
+   - Never use 5x–6x Benny Hill fast-forwards through empty rotations—cut cleanly between actual gunfights.
+   - Avoid full-screen `fadewhite`/`fadeblack` strobing and popping letterbox bars. Use full 16:9, natural crisp grading (`eq=contrast=1.07:saturation=1.14:gamma=0.99,unsharp=5:5:0.4:5:5:0.0,vignette=PI/7`), Virre-style bottom-left player nameplate, and smooth `0.20–0.26s` `xfade=transition=dissolve` + audio `acrossfade`.
+4. **Mix Real Gunshots + Beat-Synced BGM**:
+   - Analyze BGM energy envelope (decode mono 8kHz PCM via FFmpeg) to locate the exact main Drop timestamp, then offset BGM `-ss` so the Drop lands directly on Round 1's first headshot.
+   - Mix real `audio.wav` gunshots (`volume=1.3`) with BGM (`volume=0.72`) through `amix` + `alimiter=limit=0.95`.
+5. **Universal Timebase & Zero-B-Frame Export**:
+   - Before `xfade`, normalize every input with `fps=60,settb=1/60000,format=yuv420p` and `aresample=48000` (prevents `xfade` fractional frame-rate mismatch errors).
+   - Export with universal hardware-decoder-safe flags:
+     `-c:v libx264 -profile:v main -level 4.2 -crf 17 -maxrate 18M -bufsize 36M -bf 0 -g 60 -fps_mode cfr -r 60 -pix_fmt yuv420p -c:a aac -b:a 256k -movflags +faststart`.
+
+## 5. Mandatory Visual Verification Before Delivery
+
+Before handing any video to the user, always generate and inspect with `read_file`:
+
+1. **Full 1fps storyboard** (`fps=1,scale=480:270,tile=5x6`): Verify every second shows real action—no frozen world camera, no doorway clipping, no Steam toast overlays, no knife-running filler.
+2. **Consecutive 6-frame grid** (`select='between(n,0,5)',tile=3x2`): Verify zero alternating-frame flicker and zero double-exposed ghosting.
