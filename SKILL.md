@@ -21,7 +21,10 @@ Follow this battle-tested pipeline to produce smooth, zero-flicker, Virre/Smooth
    - Always inspect `parseHeader(dem)` first and **skip outdated `patch_version` demos** (old patches hang CS2 on load).
    - Identify the user's `steamid` (typically the player appearing across all provided demos) and extract their exact **`user_id`** via `parseTicks(dem, ['name', 'user_id', 'team_num'], [tick])`.
    - **Never** use player name strings in `spec_player` (leading spaces / UTF-8 Chinese break console matching). Always lock spectator by integer slot: **`spec_player <user_id + 1>`**.
-   - Select compact, high-action highlights (fast 2K/3K/4K, multi-headshots, wallbangs, clutches). Record exact `kill.tick` for every kill (`tickRate = 64`).
+   - Select compact, high-action highlights (fast 2K/3K/4K, multi-headshots, wallbangs, utility kills, clutches).
+   - **Query `weapon_fire` + `hegrenade_detonate` alongside `player_death`** (`parseEvents(dem, ['weapon_fire', 'player_death', 'hegrenade_detonate'], [], ['steamid'])`):
+     - Locate the **exact first bullet fired** (`weapon_fire`) before each kill so POV cuts begin right as shooting starts (`firstShot - 0.05s`), never mid-spray or after the enemy is already dead.
+     - Detect **utility/multi-kill chains** (e.g., Kill 3 AK spray → HE grenade throw → Kill 4 HE explosion within ~6 seconds): record them as **one continuous 300fps clip** instead of splitting them (splitting loses the grenade throw and weapon action in between).
 
 ## 2. HLAE Offline 300fps Recording Setup
 
@@ -49,17 +52,18 @@ Use the bundled HLAE script [agy_world_cam.js](./scripts/agy_world_cam.js) via `
 - **World-space anchor (zero mouse jitter)**: Locks `anchor.yaw` once on frame 0 and applies ultra-gentle low-pass tracking (`alpha = 0.015 @ 300fps`) to the player's body position only—never parent camera orbit angles to the player's live mouse aim.
 - **Deterministic frame stepping**: Advances `t = frameIdx / totalFrames` on every rendered 300fps frame—never use `Date.now()` or nonexistent `e.curTime`.
 - **QuickJS GC protection**: Keep `AdvancedfxConCommand` references attached to `globalThis[NS]` so QuickJS never garbage-collects registered commands.
-- **Action-only framing**: Time 3D orbits to real explosions, muzzle flashes, shell ejections, or weapon draws in open map areas (never empty running or doorway clips).
+- **Action-only framing & no kill spoilers**: Time 3D orbits to real setup, weapon draws, flames/smoke, or mid-montage transitions in open map areas (never empty running or doorway clips). **For the opening 3D Steadicam shot, stop the orbit BEFORE the player's first bullet (`weapon_fire`)** so the 3D opener builds anticipation and never spoils Kill 1 before cutting to POV.
 
 ## 4. Virre + Smoothie + Velocity Post-Production (FFmpeg)
 
 1. **Smoothie-style weighted motion blur (300fps → 60fps)**:
    - Normal 1.0x POV segments: `tmix=frames=5:weights='1 2 4 2 1',fps=60`.
    - 3D Steadicam slow-mo (`0.50x–0.60x`): `tmix=frames=3:weights='1 2 1',fps=60`.
-2. **Lossless Velocity slow-mo on key kills**:
-   - With 300fps input, slow headshots / multi-kill finales to `0.30x–0.35x` (`90–105fps → 60fps`, `tmix=frames=2:weights='1 1'`).
-   - **NEVER use `atempo` (WSOLA) on slow-mo gunshots/explosions**—it creates severe robotic/electric-mic buzzing. Instead, use **true tape-speed pitch drop**: `asetrate=<srcRate*spd>,aresample=48000:filter_size=64:kaiser_beta=10,highpass=f=50,lowpass=f=2200,volume=0.45` with `0.03s` micro-fades (`afade`).
-   - Because `mirv_cmd addAtTick` is tick-exact, compute exact kill offsets via `(killTick - startTick) / 64.0`.
+2. **Lossless Velocity slow-mo & Editorial Pacing**:
+   - **Start on opening fire, hold after kill**: Start each POV engagement `0.05–0.10s` before the first `weapon_fire`, and hold `+0.40–0.70s` after the final kill of each clip so every frag breathes instead of cutting away the instant the killfeed appears.
+   - **Continuous multi-kill / utility chains**: When a multi-kill includes follow-up suppression sprays or a grenade throw (`weapon_fire weapon_hegrenade`) leading into the next kill, keep it as one unbroken clip—use gentle `1.20x–1.25x` ramps through brief lulls (e.g. blind-spray or grenade flight) and drop back to `1.0x` for the grenade pull/throw so the viewer sees the full play.
+   - **Slow-mo video + tape-speed audio**: With 300fps input, slow key headshots / explosions to `0.35x–0.38x` (`105–114fps → 60fps`, `tmix=frames=2:weights='1 1'`). **NEVER use `atempo` (WSOLA) below `0.9x` on gunshots/explosions**—it creates severe robotic/electric-mic buzzing. Instead, use **true tape-speed pitch drop**: `asetrate=<srcRate*spd>,aresample=48000:filter_size=64:kaiser_beta=10,highpass=f=50,lowpass=f=2200,volume=0.45` with `0.03s` micro-fades (`afade`). (Native SWR Kaiser sinc works everywhere; avoid `resampler=soxr`, which fails on many Windows FFmpeg builds.)
+   - **Tick-exact beat alignment**: Compute exact kill offsets via `(killTick - startTick) / 64.0` and align the BGM Drop to land **on the exact Kill 1 shot/headshot millisecond**—never late after the enemy is already dead.
 3. **Clean Cinema Aesthetics (No Filler, No Harsh Flashes)**:
    - Never use 5x–6x Benny Hill fast-forwards through empty rotations—cut cleanly between actual gunfights.
    - Avoid full-screen `fadewhite`/`fadeblack` strobing and popping letterbox bars. Use full 16:9, natural crisp grading (`eq=contrast=1.07:saturation=1.14:gamma=0.99,unsharp=5:5:0.4:5:5:0.0,vignette=PI/7`), Virre-style bottom-left player nameplate, and smooth `0.20–0.26s` `xfade=transition=dissolve` + audio `acrossfade`.
@@ -70,12 +74,17 @@ Use the bundled HLAE script [agy_world_cam.js](./scripts/agy_world_cam.js) via `
 5. **Universal Timebase & Zero-B-Frame Export**:
    - Before `xfade`, normalize every input with `fps=60,settb=1/60000,format=yuv420p` and `aresample=48000` (prevents `xfade` fractional frame-rate mismatch errors).
    - Export with universal hardware-decoder-safe flags:
-     `-c:v libx264 -profile:v main -level 4.2 -crf 17 -maxrate 18M -bufsize 36M -bf 0 -g 60 -fps_mode cfr -r 60 -pix_fmt yuv420p -c:a aac -b:a 256k -movflags +faststart`.
+     `-c:v libx264 -profile:v main -level 4.2 -crf 17 -maxrate 18M -bufsize 36M -bf 0 -g 60 -fps_mode cfr -r 60 -pix_fmt yuv420p -c:a aac -b:a 320k -ar 48000 -movflags +faststart`.
 
 ## 5. Mandatory Visual & Audio Verification Before Delivery
 
 Before handing any video to the user, always generate and inspect with `read_file`:
 
 1. **Full 1fps storyboard** (`fps=1,scale=480:270,tile=5x6`): Verify every second shows real action—no frozen world camera, no doorway clipping, no Steam toast overlays, no knife-running filler.
-2. **Consecutive 6-frame grid** (`select='between(n,0,5)',tile=3x2`): Verify zero alternating-frame flicker and zero double-exposed ghosting.
-3. **Full audio audit** (export temporary MP3 and listen via `read_file` + `volumedetect`): Verify zero slow-mo buzzing/static, clean gunshot/BGM balance, and `max_volume <= -0.5 dB` (zero clipping).
+2. **Key-moment close-up sheets** (`fps=4` around Kill 1 drop and multi-kill/utility chains with `%{pts\:hms}` timestamps): Verify opening shots are included, BGM drop lands on the kill (not after), post-kill hold is visible, and grenade throws/sprays are intact.
+3. **Consecutive 6-frame grid** (`select='between(n,0,5)',tile=3x2`): Verify zero alternating-frame flicker and zero double-exposed ghosting.
+4. **Full audio audit** (export temporary MP3 and listen via `read_file` + `volumedetect`): Verify zero slow-mo buzzing/static, clean gunshot/BGM balance, and `max_volume <= -0.5 dB` (zero clipping).
+
+## 6. Post-Approval Workspace Cleanup
+
+Once the user approves the final montage, remove bulky temporary folders (`exp_300fps/`, `master_tmp/`, `edit_tmp*/`, `preview/`, unpacked `demos/`, superseded draft MP4s, temporary `agy_*.cfg` files in CS2 `cfg/`, and one-off scripts), keeping only the final master MP4, reusable `tools/` (HLAE/ffmpeg/yt-dlp), `bgm_library/`, and `node_modules/` (`demoparser2`).
