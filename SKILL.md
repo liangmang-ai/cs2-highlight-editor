@@ -67,6 +67,7 @@ Use the bundled HLAE script [agy_world_cam.js](./scripts/agy_world_cam.js) via `
    - **Continuous multi-kill / utility chains**: When a multi-kill includes follow-up suppression sprays or a grenade throw (`weapon_fire weapon_hegrenade`) leading into the next kill, keep it as one unbroken clip—use gentle `1.20x–1.25x` ramps through brief lulls (e.g. blind-spray or grenade flight) and drop back to `1.0x` for the grenade pull/throw so the viewer sees the full play.
    - **Slow-mo video + tape-speed audio**: With 300fps input, slow key headshots / explosions to `0.35x–0.38x` (`105–114fps → 60fps`, `tmix=frames=2:weights='1 1'`). **NEVER use `atempo` (WSOLA) below `0.9x` on gunshots/explosions**—it creates severe robotic/electric-mic buzzing. Instead, use **true tape-speed pitch drop**: `asetrate=<srcRate*spd>,aresample=48000:filter_size=64:kaiser_beta=10,highpass=f=50,lowpass=f=2200,volume=0.45` with `0.03s` micro-fades (`afade`). (Native SWR Kaiser sinc works everywhere; avoid `resampler=soxr`, which fails on many Windows FFmpeg builds.)
    - **Tick-exact beat alignment**: Compute exact kill offsets via `(killTick - startTick) / 64.0` and align the BGM Drop to land **on the exact Kill 1 shot/headshot millisecond**—never late after the enemy is already dead.
+   - **Never slow-mo cover ducks ("慢放看墙")**: Good CS2 players often counter-strafe behind a wall/box the millisecond they fire a 1-tap. Before placing slow-mo on any kill, check a **10fps close-up contact sheet** around `killTick`: if the player immediately ducks behind cover, keep that kill at crisp `1.0x` and reserve slow-mo strictly for kills where the crosshair stays in the open on the enemy/muzzle flash.
 3. **Clean Cinema Aesthetics (No Filler, No Harsh Flashes)**:
    - Never use 5x–6x Benny Hill fast-forwards through empty rotations—cut cleanly between actual gunfights.
    - Avoid full-screen `fadewhite`/`fadeblack` strobing and popping letterbox bars. Use full 16:9, natural crisp grading (`eq=contrast=1.07:saturation=1.14:gamma=0.99,unsharp=5:5:0.4:5:5:0.0,vignette=PI/7`), Virre-style bottom-left player nameplate, and smooth `0.20–0.26s` `xfade=transition=dissolve` + audio `acrossfade`.
@@ -89,6 +90,10 @@ Before handing any video to the user, always generate (using `-frames:v 1 -updat
 3. **Consecutive 6-frame grid** (`select='between(n,0,5)',tile=3x2`): Verify zero alternating-frame flicker and zero double-exposed ghosting.
 4. **Full audio audit** (export temporary MP3 and listen via `read_file` + `volumedetect`): Verify zero slow-mo buzzing/static, clean gunshot/BGM balance, and `max_volume <= -0.5 dB` (zero clipping).
 
-## 6. Post-Approval Workspace Cleanup
+## 6. High-CTR Video Cover / Thumbnail Generation
+
+After the montage is locked, extract the cleanest 1080p peak-action hero frame (e.g., 3D Steadicam opener, over-the-shoulder CT pistol angle, or AWP muzzle-blast frame) and generate a 16:9 (`1920x1080`) esports thumbnail using an image generator (referencing the real gameplay frame for map/skin authenticity) with dramatic rim lighting, depth-of-field bokeh, and crisp bold title typography suitable for Bilibili / YouTube.
+
+## 7. Post-Approval Workspace Cleanup
 
 Once the user approves the final montage, remove bulky temporary folders (`exp_300fps/`, `master_tmp/`, `edit_tmp*/`, `preview/`, unpacked `demos/`, superseded draft MP4s, temporary `agy_*.cfg` files in CS2 `cfg/`, and one-off scripts), keeping only the final master MP4, reusable `tools/` (HLAE/ffmpeg/yt-dlp), `bgm_library/`, and `node_modules/` (`demoparser2`).
