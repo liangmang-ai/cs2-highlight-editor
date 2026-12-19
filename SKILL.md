@@ -24,9 +24,9 @@ Follow this battle-tested pipeline to produce smooth, zero-flicker, Virre/Smooth
    - **Prioritize same-round multi-kills & front-on gunfights ("正面硬刚")**:
      - Avoid filling a montage with isolated 1Ks or backstab/camping kills. Prefer **2K/3K/4K/ACE rounds**, multi-headshot pistol rounds, rapid spray transfers (`dt <= 1.5s`), and crisp AWP multi-kills.
      - Compute the victim's facing angle (`angToAttacker = atan2(a.Y - v.Y, a.X - v.X)` vs `victim.yaw`) via `parseTicks`: prioritize front-on duels (`|diff| <= 60°`) and open, non-smoke-obscured kills.
-   - **Query `weapon_fire` + `hegrenade_detonate` alongside `player_death`** (`parseEvents(dem, ['weapon_fire', 'player_death', 'hegrenade_detonate'], [], ['steamid'])`):
-     - Locate the **exact first bullet fired** (`weapon_fire`) before each kill so POV cuts begin right as shooting starts (`firstShot - 0.05s`), never mid-spray or after the enemy is already dead.
-     - Detect **utility/multi-kill chains** (e.g., Kill 3 AK spray → HE grenade throw → Kill 4 HE explosion within ~6 seconds): record them as **one continuous 300fps clip** instead of splitting them (splitting loses the grenade throw and weapon action in between).
+   - **Query `weapon_fire` + `weapon_zoom` + `hegrenade_detonate` alongside `player_death`** (`parseEvents(dem, ['weapon_fire', 'weapon_zoom', 'player_death', 'hegrenade_detonate'], [], ['steamid'])`):
+     - Locate the **exact first bullet fired** (`weapon_fire`) and **scope/utility setup** (`weapon_zoom`, `weapon_hegrenade`) before each kill so POV cuts show the player's real positioning, jiggle-peeks, and game sense ("思路")—not abrupt micro-cuts.
+     - Detect **utility/multi-kill chains** (e.g., AK spray → HE grenade throw → HE kill, or HE throw → 0.4s AWP quick-scope flick): keep them as **one continuous 300fps clip** instead of splitting them.
    - **Numbered selection-cut workflow**: When multiple demos yield many multi-kill rounds (8–15+), render a showcase cut with persistent bottom-left numbered badges (`#01 // MAP ROUND PLAY`) so the user can review everything in one pass and simply name numbers to keep or drop.
 
 ## 2. HLAE Offline 300fps Recording Setup
@@ -45,8 +45,8 @@ Follow this battle-tested pipeline to produce smooth, zero-flicker, Virre/Smooth
 5. **Split Timed Actions into Separate `.cfg` Files**:
    - Never put `;` inside quoted `mirv_cmd addAtTick` strings (Source 2 splits on `;` at parse time and triggers `quit` immediately).
    - Write tiny `prep`, `start`, and `end` `.cfg` files in `<CS2>\game\csgo\cfg\` and schedule via `mirv_cmd addAtTick <tick> exec <file.cfg>`.
-6. **Keep POV Sessions Separate from 3D Orbit Sessions**:
-   - In CS2, `spec_mode 2` = In-Eye POV, `3` = Chase, `4` = Free-cam. Do not spam `spec_player`/`spec_mode` per frame, and record POV clips and 3D orbit clips in separate CS2 sessions to avoid camera-mode lockups.
+6. **Keep POV Sessions Separate from 3D Orbit Sessions & Explicitly Lock `spec_mode 2`**:
+   - In CS2, `spec_mode 2` = In-Eye POV, `3` = Chase, `4` = Free-cam. Always put **`spec_mode 2`** explicitly in every POV `prepCfg`/`startCfg` (Round 1 or Chase-mode starts otherwise stay stuck in 3rd-person even after `spec_player`). Do not spam `spec_player`/`spec_mode` per frame, and record POV clips and 3D orbit clips in separate CS2 sessions.
 
 ## 3. World-Space 3D Steadicam Camera Orbits
 
@@ -63,7 +63,7 @@ Use the bundled HLAE script [agy_world_cam.js](./scripts/agy_world_cam.js) via `
    - Normal 1.0x POV segments: `tmix=frames=5:weights='1 2 4 2 1',fps=60`.
    - 3D Steadicam slow-mo (`0.50x–0.60x`): `tmix=frames=3:weights='1 2 1',fps=60`.
 2. **Lossless Velocity slow-mo & Editorial Pacing**:
-   - **Start on opening fire, hold after kill**: Start each POV engagement `0.05–0.10s` before the first `weapon_fire`, and hold `+0.40–0.70s` after the final kill of each clip so every frag breathes instead of cutting away the instant the killfeed appears.
+   - **Generous breathing room (show game sense & composure)**: Unless cutting rapid back-to-back kills, give each engagement **`1.2–2.0s` pre-shot setup** (peek, jiggle, double-zoom, HE throw) and **`0.8–1.2s` post-kill hold** so the viewer appreciates the player's positioning, flicks, and composure—never cut kills too short.
    - **Continuous multi-kill / utility chains**: When a multi-kill includes follow-up suppression sprays or a grenade throw (`weapon_fire weapon_hegrenade`) leading into the next kill, keep it as one unbroken clip—use gentle `1.20x–1.25x` ramps through brief lulls (e.g. blind-spray or grenade flight) and drop back to `1.0x` for the grenade pull/throw so the viewer sees the full play.
    - **Slow-mo video + tape-speed audio**: With 300fps input, slow key headshots / explosions to `0.35x–0.38x` (`105–114fps → 60fps`, `tmix=frames=2:weights='1 1'`). **NEVER use `atempo` (WSOLA) below `0.9x` on gunshots/explosions**—it creates severe robotic/electric-mic buzzing. Instead, use **true tape-speed pitch drop**: `asetrate=<srcRate*spd>,aresample=48000:filter_size=64:kaiser_beta=10,highpass=f=50,lowpass=f=2200,volume=0.45` with `0.03s` micro-fades (`afade`). (Native SWR Kaiser sinc works everywhere; avoid `resampler=soxr`, which fails on many Windows FFmpeg builds.)
    - **Tick-exact beat alignment**: Compute exact kill offsets via `(killTick - startTick) / 64.0` and align the BGM Drop to land **on the exact Kill 1 shot/headshot millisecond**—never late after the enemy is already dead.
