@@ -22,7 +22,7 @@
 
 ## 安装与运行
 
-将整个仓库作为一个 [cs2-highlight-editor](SKILL.md) 目录安装，或运行 `node scripts/bundle.mjs`，将生成的 `dist/cs2-highlight-editor` 放进技能目录，例如 `~/.codex/skills/`。升级时如已单独装过 cs2-burst、cs2-clutch、cs2-montage、cs2-reverse，可将旧目录移出技能搜索路径，避免重复触发。四种剪法已收进同一个包。
+将本 README 所在的 [cs2-highlight-editor](SKILL.md) 文件夹复制到 `~/.codex/skills/`，或在本目录运行 `node scripts/bundle.mjs`，将生成的 `dist/cs2-highlight-editor` 放进技能目录。升级时如已单独装过 cs2-burst、cs2-clutch、cs2-montage、cs2-reverse，可将旧目录移出技能搜索路径，避免重复触发。四种剪法已收进同一个包。
 
 在技能根目录使用 Node.js 20.1+ 和 npm。首次运行 `npm ci`。输出使用新目录。
 
