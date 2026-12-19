@@ -1,0 +1,16 @@
+/work/
+/outputs/
+node_modules/
+highlights*/
+*.dem
+dist/
+/take-*/
+*.zip
+*.mp4
+*.wav
+*.rgba
+*.mkv
+*.mov
+*.avi
+*.mp3
+.env

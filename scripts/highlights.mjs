@@ -9,12 +9,13 @@ import { annotate } from './shots.mjs'
 import { projectionFields } from './projection.mjs'
 import { direct } from './director.mjs'
 import { render } from './render.mjs'
+import { film } from './world.mjs'
 
 const { values: args, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     ...Object.fromEntries(
-      ['mode', 'player', 'patch', 'seconds', 'out', 'cs2', 'hlae', 'bgm', 'drop', 'render', 'edit'].map(
+      ['world', 'player', 'patch', 'seconds', 'out', 'cs2', 'hlae', 'bgm', 'drop', 'render', 'edit'].map(
         (k) => [k, { type: 'string' }],
       ),
     ),
@@ -23,10 +24,11 @@ const { values: args, positionals } = parseArgs({
   },
 })
 
-args.mode ??= 'auto'
+
 const usage = `node scripts/highlights.mjs <demo.dem> [...] --list
-node scripts/highlights.mjs <demo.dem> [...] --player <SteamID64|exact name> [--mode auto|montage|burst|clutch|reverse] [--seconds 45] [--out highlights] [--patch 14201]
-  Add --cs2 <cs2.exe> --hlae <HLAE.exe> for Windows offline recording + MP4.
+node scripts/highlights.mjs <demo.dem> [...] --player <SteamID64|name> [--seconds 45] [--out highlights] [--patch 14201]
+  Add --cs2 <cs2.exe> --hlae <HLAE.exe> for offline POV and world shots. Review before --render.
+node scripts/highlights.mjs --world <existing output folder> --cs2 <cs2.exe> --hlae <HLAE.exe>
 node scripts/highlights.mjs --render <existing output folder> [--bgm music.wav [--drop 12.3]] [--edit edit.json]`
 
 function analyze(file, source, player) {
@@ -38,16 +40,12 @@ function analyze(file, source, player) {
       'round_end',
       'weapon_zoom',
       'weapon_fire',
-      ...(args.mode === 'auto'
-        ? [
-            'fire_bullets',
-            'bullet_impact',
-            'player_jump',
-            'bomb_abortdefuse',
-            'bomb_exploded',
-            ...utilityEvents,
-          ]
-        : []),
+      'fire_bullets',
+      'bullet_impact',
+      'player_jump',
+      'bomb_abortdefuse',
+      'bomb_exploded',
+      ...utilityEvents,
       'weapon_reload',
       'bomb_beginplant',
       'bomb_planted',
@@ -63,7 +61,7 @@ function analyze(file, source, player) {
       'X',
       'Y',
       'Z',
-      ...(args.mode === 'auto' ? ['health', 'active_weapon_ammo', 'is_airborne'] : []),
+      'health', 'active_weapon_ammo', 'is_airborne',
     ],
     ['is_warmup_period', 'total_rounds_played'],
   )
@@ -74,15 +72,15 @@ function analyze(file, source, player) {
           (e) =>
             e.tick > 0 &&
             ((e.event_name === 'player_death' && e.attacker_steamid === player) ||
-              (args.mode === 'auto' && e.event_name === 'bomb_defused' && e.user_steamid === player)),
+              (e.event_name === 'bomb_defused' && e.user_steamid === player)),
         )
         .map((e) => e.tick - 1),
     ),
   ]
-  if (!ticks.length && args.mode !== 'auto') return []
+
   const rows = ticks.length ? parser.parseTicks(file, ['team_num', 'is_alive'], ticks) : []
-  const plays = findPlays(events, rows, player, args.mode).map((p) => ({ ...p, source }))
-  if (args.mode !== 'auto') return plays
+  const plays = findPlays(events, rows, player, 'auto').map((p) => ({ ...p, source }))
+
   const sampled = [
     ...new Set(
       plays.flatMap((p) =>
@@ -118,19 +116,20 @@ function analyze(file, source, player) {
 
 async function main() {
   if (args.help) return console.log(usage)
-  const dir = resolve(args.render ?? args.out ?? 'highlights')
+  const dir = resolve(args.render ?? args.world ?? args.out ?? 'highlights')
+  if (args.world) return film(dir, JSON.parse(readFileSync(join(dir,'plan.json'),'utf8')), args)
   const drop = args.drop === undefined ? undefined : Number(args.drop)
   if (drop !== undefined && (!Number.isFinite(drop) || drop < 0 || !args.bgm || !args.drop.trim()))
     throw Error('Pass --bgm with a non-negative --drop in seconds.')
   const music = args.bgm && { path: realpathSync(args.bgm), drop }
   if (args.render) {
     const edit = args.edit ? JSON.parse(readFileSync(args.edit, 'utf8')) : undefined
-    return render(dir, JSON.parse(readFileSync(join(dir, 'plan.json'), 'utf8')), music, edit)
+    return render(dir, { ...JSON.parse(readFileSync(join(dir, 'plan.json'), 'utf8')), fragmovie:true }, music, edit)
   }
   if (args.edit) throw Error('--edit is for --render only.')
   if (!positionals.length) throw Error(usage)
   const seconds = Number(
-    args.seconds ?? { auto: 45, burst: 18, clutch: 75, montage: 45, reverse: 12 }[args.mode],
+    args.seconds ?? 45,
   )
   if (!Number.isFinite(seconds) || seconds <= 0) throw Error('Expected positive --seconds')
   const recording = !!(args.cs2 || args.hlae)
@@ -157,19 +156,26 @@ async function main() {
   const pool = args.player
     ? sources
         .flatMap((s) => s.players)
-        .filter((p) => p.steamid === args.player || p.name === args.player)
+        .filter((p) => p.steamid === args.player || p.name.trim() === args.player.trim())
     : common
   const ids = new Set(pool.map((p) => p.steamid))
   if (ids.size !== 1) throw Error('Player missing or ambiguous. Use --list then --player <SteamID64>.')
   const [player] = ids
   const plays = sources.flatMap((s, i) => analyze(s.path, i, player))
+  for (const play of plays) {
+    const front = play.hits.filter(h => h.front && !h.smoke).length
+    const multi = play.hits.length >= 2 ? 6 + 3 * (play.hits.length - 2) : 0
+    play.score += Math.min(3, front) * 2 + multi + (play.rapid ? 3 : 0)
+  }
+  const cut = assemble(plays, seconds, 'auto')
   const plan = direct(
     {
       player,
       sources: sources.map(({ path, map, version }) => ({ path, map, version })),
-      ...assemble(plays, seconds, args.mode),
+      ...cut,
+      style: 'fragmovie',
     },
-    seconds,
+    args.seconds === undefined ? 51 : seconds,
   )
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'plan.json'), JSON.stringify(plan, null, 2) + '\n', { flag: 'wx' })
@@ -192,7 +198,8 @@ async function main() {
   if (!recording && music) console.warn('Planning only. Pass --bgm again with --render to mix.')
   if (recording) {
     await capture(dir, plan, args)
-    render(dir, plan, music)
+    await film(dir, plan, args)
+    console.log('Next: --render', dir, 'with optional --bgm and --drop')
   }
 }
 main().catch((error) => {

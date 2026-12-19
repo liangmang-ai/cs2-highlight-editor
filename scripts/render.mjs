@@ -1,4 +1,6 @@
 import { reviewPage } from './review.mjs'
+import { score } from './score.mjs'
+import { finish, tracer } from './finish.mjs'
 import { musicEnvelope } from './dynamics.mjs'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
@@ -63,8 +65,11 @@ function gameAudio(filters, c, i, input) {
   filters.push(prefix + 'asplit=' + c.segments.length + labels)
   const parts = c.segments.map((s, j) => {
     const output = `[audio${i}_${j}]`
-    const tempo =
-      s.frames === s.to - s.from
+    // Keep the victory call at normal pitch under a slow closing pullback.
+    const release = c.cutaway && c.external?.from > 0 && s.from === c.external.from && s.speed < 1
+    const tempo = release
+      ? `afade=t=out:st=${Math.max(0,(s.to-s.from)/60-.13)}:d=0.13,aecho=0.85:0.88:160|335|570:0.23|0.13|0.06,`
+      : s.frames === s.to - s.from
         ? ''
         : `asetrate=${Math.round((48000 * (s.to - s.from)) / s.frames)},aresample=48000,`
     filters.push(
@@ -94,6 +99,15 @@ function splice(filters, plan) {
     video = `[vid${i}]`
     audio = `[snd${i}]`
   }
+  if (plan.fragmovie) {
+    const accents = [...new Set([plan.dropFrame,...plan.clips.filter(c=>c.line).flatMap(c=>c.impacts),plan.clips.at(-1).impacts.at(-1)])].filter(Number.isInteger)
+    const pulse = accents.map(f=>'between(n,'+f+','+(f+1)+')').join('+')
+    const fade = Math.min(32,Math.floor(plan.frames/4))
+    const titles = plan.titles ? ',ass=film.ass' : ''
+    filters.push(video+"eq=contrast=1.072:brightness=-0.022:saturation=0.91,colorbalance=rs=-0.055:gs=0.009:bs=0.045:rh=0.035:bh=-0.048:pl=1,eq=brightness=0.065:contrast=1.08:enable='"+pulse+"'"+titles+
+      `,fade=in:s=0:n=10,fade=out:s=${plan.frames-fade}:n=${fade}[grade]`)
+    video='[grade]'
+  }
   filters.push(video + 'format=yuv420p[video]', audio + 'anull[game]')
 }
 
@@ -101,7 +115,8 @@ export function render(dir, source, music, custom) {
   const target = join(dir, 'highlights.mp4')
   if (existsSync(target)) throw Error('Move the previous highlights.mp4 before rendering again.')
   const sources = new Map(source.clips.map((c) => [c.id, inputs(dir, c)]))
-  const plan = conform(source, custom, (item) =>
+  const prepared=source.fragmovie ? finish(dir,source,custom) : {plan:source,edit:custom}
+  const plan = conform(prepared.plan, prepared.edit, (item) =>
     inspectShot(sources.get(item.id), item, process.env.CS2_BODY_MODEL),
   )
   for (const review of plan.reviews) {
@@ -116,11 +131,15 @@ export function render(dir, source, music, custom) {
       try {
         alignment = alignMusic(music.path, plan)
       } catch (e) {
-        console.warn(e.message, 'Rendering with game sound only.')
+        console.warn(e.message, source.fragmovie ? 'Composing original score.' : 'Rendering with game sound only.')
         alignment = { method: 'game-only', reason: e.message }
         music = undefined
       }
     }
+  }
+  if(!music && source.fragmovie) {
+    music=score(dir,plan)
+    alignment=music.alignment
   }
   const args = ['-v', 'error', '-nostdin', '-n', '-filter_complex_threads', '4']
   const filters = []
@@ -138,11 +157,12 @@ export function render(dir, source, music, custom) {
           ? 'tmix=frames=2,'
           : "tmix=frames=5:weights='1 2 4 2 1',"
         : ''
-    const intro = join(dir, 'angles', c.id + '.mp4')
-    const useCamera =
+    const intro = c.external || c.line ? join(dir,'world',c.id,'take0000','video.mp4') : join(dir, 'angles', c.id + '.mp4')
+    const useCamera = !!c.line || !!c.external || (
       !!c.camera &&
       existsSync(intro) &&
-      c.segments.every((s) => s.speed === 1 || s.from >= c.camera.frames)
+      c.segments.every((s) => s.speed === 1 || s.from >= c.camera.frames))
+    if (c.orbit && !useCamera) throw Error('Missing or retimed intro')
     c.cameraUsed = useCamera
     const detail = focusFilter(c.focus) + (c.replay ? replayLabel() : '')
     let partner
@@ -173,22 +193,30 @@ export function render(dir, source, music, custom) {
     }
     if (useCamera) {
       const angle = probe(intro).streams.find((s) => s.codec_type === 'video')
-      if (!(Number(angle?.duration) * 60 >= c.camera.frames - 0.01))
+      const from=c.line?.from??c.external?.from??0, length=c.line?.frames??c.external?.frames??c.camera.frames
+      const factor=c.line?4:c.external?.factor??1
+      if (!(Number(angle?.duration) * 60 * factor >= length - 0.01))
         throw Error('Short or invalid camera take: ' + intro)
       args.push('-threads', '2', '-i', intro)
-      filters.push(
-        `[${index++}:v:0]setpts=PTS-STARTPTS,fps=60,${size},trim=end_frame=${c.camera.frames},${clock}[angle]`,
-      )
-      filters.push(
-        `[base][angle]overlay=eof_action=pass:repeatlast=0:enable='lt(n,${c.camera.frames})',${clock}[v${i}]`,
-      )
+      const crop=c.orbit?'crop=iw*0.86:ih*0.86:0:ih*0.07,':''
+      const fx=c.line && tracer(dir,c)
+      const lens = plan.fragmovie ? 'vignette=PI/4.3,drawbox=y=0:h=112:w=iw:c=black:t=fill,drawbox=y=ih-112:h=112:w=iw:c=black:t=fill,' : ''
+      filters.push(`[${index++}:v:0]setpts=(PTS-STARTPTS)*${factor},fps=60,${crop}${size},trim=end_frame=${length},${lens}${clock}+${from}[angle]`)
+      filters.push(`[base][angle]overlay=eof_action=pass:repeatlast=0,${clock}`+(fx?'[flight]':`[v${i}]`))
+      if(fx){
+        args.push('-f','rawvideo','-pixel_format','rgba','-video_size','320x320','-framerate','60','-i',fx.path)
+        filters.push(`[${index++}:v]settb=1/60,setpts=N+${fx.at}[trail]`,
+          `[flight][trail]overlay=x='${fx.x}':y='${fx.y}':repeatlast=0:eof_action=pass,${clock}[v${i}]`)
+        c.line.tracer=true
+      }
     }
   }
+  plan.titles=existsSync(join(dir,'film.ass'))
   splice(filters, plan)
   let bus = '[game]'
   if (music) {
     const offset = Math.round(alignment.drop * 48000) - plan.dropFrame * 800
-    if (Number(probe(music.path).format.duration) * 48000 < plan.frames * 800 + offset)
+    if (Math.round(Number(probe(music.path).format.duration) * 48000) < plan.frames * 800 + offset)
       throw Error('BGM too short after drop alignment')
     args.push('-i', music.path)
     filters.push(
@@ -234,7 +262,7 @@ export function render(dir, source, music, custom) {
       'default',
     )
   }
-  filters.push(bus + 'alimiter=limit=0.8:level=0:latency=1[audio]')
+  filters.push(bus + 'aresample=192000,alimiter=limit=0.71:level=0:latency=1,aresample=48000[audio]')
 
   const graph = join(dir, 'filters.txt')
   writeFileSync(graph, filters.join(';\n'))
@@ -283,7 +311,7 @@ export function render(dir, source, music, custom) {
       '+faststart',
       target,
     ],
-    { stdio: 'inherit' },
+    { stdio: 'inherit', ...(plan.titles ? {cwd: dir} : {}) },
   )
   const { fps = 60, frames, dropFrame, clips, assessment, applied } = plan
   writeFileSync(
@@ -314,7 +342,7 @@ export function render(dir, source, music, custom) {
   const a = info.streams.find((s) => s.codec_type === 'audio')
   if (
     Number(v.nb_frames) !== plan.frames ||
-    v.avg_frame_rate !== '60/1' ||
+    v.avg_frame_rate !== '60/1' || v.width!==1920 || v.height!==1080 || a?.codec_name!=='aac' ||
     !a ||
     Math.abs(Number(a.duration) - plan.frames / 60) > 0.04
   ) {

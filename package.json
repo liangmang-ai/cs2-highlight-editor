@@ -5,7 +5,7 @@
     "node": ">=20.1"
   },
   "scripts": {
-    "test": "node --test",
+    "test": "cd test && node --test",
     "highlights": "node scripts/highlights.mjs"
   },
   "dependencies": {

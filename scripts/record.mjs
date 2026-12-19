@@ -1,5 +1,6 @@
 import { accessSync, constants, copyFileSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import { join, resolve, dirname } from 'node:path'
 import { execFileSync, spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -36,9 +37,16 @@ export function configs(name, dir, clips) {
     'mirv_streams record fps 300',
     'mirv_streams record startMovieWav 1',
   ]
+  const world = clips.some(c => c.target)
+  if (world) {
+    const script = fileURLToPath(new URL('./agy_world_cam.js',import.meta.url))
+    if (/[";\r\n]/.test(script)) throw Error('Invalid script path')
+    boot.push('mirv_script_load "' + script + '"', 'cl_drawhud 0', 'r_drawviewmodel 0')
+  }
   let last = 0
   for (const c of [...clips].sort((a, b) => a.start - b.start)) {
     if (!Number.isInteger(c.slot) || c.slot < 1) throw Error('Missing spectator slot for ' + c.id)
+    if(c.start-last>900) boot.push('mirv_cmd addAtTick '+(last===0?350:last+70)+' demo_gototick '+(c.start-320))
     const prep = Math.max(last + 1, c.start - 64)
     if (prep >= c.start) throw Error('Overlapping capture windows')
     const pov = [
@@ -53,13 +61,16 @@ export function configs(name, dir, clips) {
       files[file] = commands.join('\n') + '\n'
       boot.push('mirv_cmd addAtTick ' + tick + ' exec ' + file)
     }
-    schedule(prep, 'prep', [...pov, 'host_framerate 300'])
+    if(world && (!/^[1-9]\d{16}$/.test(c.target) ||
+      !/^agy_world_(line|orbit)( -?\d+(\.\d+)?)+$/.test(c.command))) throw Error('Invalid camera')
+    schedule(prep, 'prep', [...pov, 'host_framerate 300', ...(world ? ['agy_world_target '+c.target,'cl_drawhud 0','r_drawviewmodel 0'] : [])])
     schedule(c.start, 'start', [
       ...pov,
       'mirv_streams record name "' + join(dir, c.id) + '"',
       'mirv_streams record start',
+      ...(world ? [c.command] : []),
     ])
-    schedule(c.end, 'end', ['mirv_streams record end', 'host_framerate 0'])
+    schedule(c.end, 'end', ['mirv_streams record end', 'host_framerate 0', ...(world ? ['agy_world_stop','cl_drawhud 1','r_drawviewmodel 1'] : [])])
     last = c.end
   }
   boot.push('mirv_cmd addAtTick ' + (last + 32) + ' quit', 'playdemo "' + name + '"')

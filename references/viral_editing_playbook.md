@@ -1,3 +1,5 @@
+旧版风格研究，供构图与节奏参考。时间数字和特效均为建议。当前执行顺序、默认音乐、审片和导出以 SKILL.md 及 fragmovie.md 为准。
+
 # Viral CS2 Fragmovie Editing Playbook (Bilibili / Virre / Pro Study)
 
 Synthesized from frame-by-frame and audio deconstruction of top-performing Bilibili & Virre CS2 fragmovies (e.g., `BV1tSoVYKEVT` *“CS2第一鸟狙”* by CSGO钳子z, `BV1MPUFznEJe` *VirreCSGO PGL Major Highlights*).
