@@ -1,10 +1,11 @@
+import { reviewPage } from './review.mjs'
 import { musicEnvelope } from './dynamics.mjs'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { focusFilter, replayLabel } from './detail.mjs'
 import { conform } from './director.mjs'
 import { alignMusic } from './music.mjs'
-import { inspectSlow } from './visibility.mjs'
+import { inspectShot } from './vision.mjs'
 import { existsSync, readdirSync, writeFileSync } from 'node:fs'
 
 function probe(path) {
@@ -37,7 +38,7 @@ function inputs(dir, c) {
   ) {
     throw Error('Capture timing mismatch in ' + folder + ' (check tick offsets, fps and WAV)')
   }
-  return { paths: [...videos, ...wav], fps: n / d }
+  return { paths: [...videos, ...wav], fps: n / d, aspect: video.width / video.height }
 }
 
 // One video stream throughout. Splitting a 300 fps take and queuing all its
@@ -100,12 +101,14 @@ export function render(dir, source, music, custom) {
   const target = join(dir, 'highlights.mp4')
   if (existsSync(target)) throw Error('Move the previous highlights.mp4 before rendering again.')
   const sources = new Map(source.clips.map((c) => [c.id, inputs(dir, c)]))
-  const plan = conform(source, custom, ({ id, at }) => {
-    const recording = sources.get(id)
-    return recording.fps >= 119.88
-      ? inspectSlow(recording.paths[0], at / 60)
-      : { ok: false, reason: 'low-fps' }
-  })
+  const plan = conform(source, custom, (item) =>
+    inspectShot(sources.get(item.id), item, process.env.CS2_BODY_MODEL),
+  )
+  for (const review of plan.reviews) {
+    console.log(review.id, review.action, review.reason)
+    if (review.reason === 'model-failed')
+      console.warn('Check CS2_PYTHON and CS2_BODY_MODEL. Keeping the original POV.')
+  }
   let alignment
   if (music) {
     if (music.drop !== undefined) alignment = { drop: music.drop, method: 'manual' }
@@ -291,7 +294,13 @@ export function render(dir, source, music, custom) {
         frames,
         dropFrame,
         clips,
-        assessment,
+        assessment: assessment && {
+          id: assessment.id,
+          action: assessment.action,
+          ok: assessment.ok,
+          reason: assessment.reason,
+        },
+        reviews: plan.reviews,
         applied,
         music: alignment ?? { method: 'game-only' },
       },
@@ -299,6 +308,7 @@ export function render(dir, source, music, custom) {
       2,
     ) + '\n',
   )
+  if (plan.reviews.length) writeFileSync(join(dir, 'vision.html'), reviewPage(plan.reviews))
   const info = probe(target)
   const v = info.streams.find((s) => s.codec_type === 'video')
   const a = info.streams.find((s) => s.codec_type === 'audio')

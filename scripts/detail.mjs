@@ -1,11 +1,13 @@
-// A centred push on the actual scope image. On the 60 fps output clock,
-// reach the tightest framing at the remapped hit, then restore the full HUD.
+// Scope stays centred. For a small moving subject ease the crop toward
+// a fixed anchor instead of chasing noisy boxes. On the 60 fps output clock,
+// peak at the hit or just before scope exit, then restore the full HUD.
 export function focusFilter(focus) {
   if (!focus) return ''
-  const { at, frames, zoom } = focus
-  const distance = `min(1,abs(on-${at})*2/${frames})`
+  const { at, frames, zoom, x = 0.5, y = 0.5, lead = 0 } = focus
+  const peak = at - lead
+  const distance = `min(1,abs(on-${peak})/if(lt(on,${peak}),${frames / 2 - lead},${frames / 2 + lead}))`
   const curve = `1+(${zoom}-1)*(1+cos(PI*${distance}))/2`
-  return `,zoompan=z='${curve}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s=1920x1080:fps=60,setsar=1,settb=1/60,setpts=N`
+  return `,zoompan=z='${curve}':x='(iw-iw/zoom)*${x}':y='(ih-ih/zoom)*${y}':d=1:s=1920x1080:fps=60,setsar=1,settb=1/60,setpts=N`
 }
 
 // Mark a replay or team view below the radar, even on FFmpeg builds without

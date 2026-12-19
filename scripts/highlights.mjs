@@ -6,6 +6,7 @@ import { findPlays, assemble } from './plan.mjs'
 import { capture, gamePatch } from './record.mjs'
 import { utilityEvents } from './utility.mjs'
 import { annotate } from './shots.mjs'
+import { projectionFields } from './projection.mjs'
 import { direct } from './director.mjs'
 import { render } from './render.mjs'
 
@@ -87,21 +88,31 @@ function analyze(file, source, player) {
       plays.flatMap((p) =>
         p.hits
           .filter((h) => h.fired)
-          .flatMap((h) => Array.from({ length: 19 }, (_, i) => h.fire - 18 + i)),
+          .flatMap((h) => [
+            ...Array.from({ length: 19 }, (_, i) => h.fire - 18 + i),
+            ...Array.from({ length: 18 }, (_, i) => h.tick - 18 + i),
+          ]),
       ),
     ),
   ]
     .filter((t) => t > 0)
     .sort((a, b) => a - b)
   // An empty tick filter would request the whole demo.
-  const views = sampled.length
-    ? parser.parseTicks(file, ['yaw', 'pitch', 'is_alive'], sampled, [player])
-    : []
+  let views = []
+  if (sampled.length) {
+    try {
+      views = parser.parseTicks(file, projectionFields, sampled)
+    } catch {
+      console.warn('Camera properties unavailable. Keeping view angles only.')
+      views = parser.parseTicks(file, ['yaw', 'pitch', 'is_alive'], sampled, [player])
+    }
+  }
   return annotate(
     plays,
     events,
     player,
     views.filter((r) => r.steamid === player),
+    views,
   )
 }
 

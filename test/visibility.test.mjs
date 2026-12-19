@@ -48,3 +48,48 @@ test(
     assert.equal(shot('trim=end_frame=20,tpad=stop_mode=clone:stop_duration=0.7').reason, 'frozen')
   },
 )
+
+test(
+  'a fractional kill tick selects the nearest original frame, including the window edges',
+  { skip: process.env.CS2_TEST_FFMPEG !== '1' },
+  async (t) => {
+    const { readWindow } = await import('../scripts/frames.mjs')
+    const dir = mkdtempSync(join(tmpdir(), 'cs2-native-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const path = join(dir, 'native.mp4')
+    execFileSync('ffmpeg', [
+      '-v',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=s=320x180:r=32:d=2',
+      '-c:v',
+      'libx264',
+      path,
+    ])
+    const file = execFileSync(
+      'ffmpeg',
+      [
+        '-v',
+        'error',
+        '-i',
+        path,
+        '-vf',
+        'scale=320:180:flags=area,format=gray',
+        '-f',
+        'rawvideo',
+        'pipe:1',
+      ],
+      { maxBuffer: 5e6 },
+    )
+    const t0 = 69 / 64
+    const { frames, times } = readWindow(path, t0)
+    for (const [i, f] of frames.entries()) {
+      const n = Math.round((t0 + (i - 6) / 24) * 32)
+      assert.equal(t0 + times[i], n / 32)
+      assert.ok(f.equals(file.subarray(n * 57600, (n + 1) * 57600)))
+    }
+    assert.equal(readWindow(path, t0, join(dir, 'missing.onnx')).error, 'model-failed')
+  },
+)

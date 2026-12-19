@@ -1,3 +1,4 @@
+import { projectFrag } from './projection.mjs'
 import { measureAim } from './aim.mjs'
 
 export const sniper = (h) => ['awp', 'ssg08', 'scar20', 'g3sg1'].includes(h.weapon)
@@ -56,12 +57,19 @@ export function sightline(events, player, hit) {
   }
 }
 
-export function annotate(plays, events, player, rows) {
+export function annotate(plays, events, player, rows, views = []) {
   for (const play of plays) {
     for (const h of play.hits) {
       if (!h.fired || !clean(h) || ['hegrenade', 'inferno', 'world'].includes(h.weapon)) continue
       h.aim = measureAim(rows, h.fire)
       h.line = sightline(events, player, h)
+      const deaths = events.filter(
+        (e) => e.event_name === 'player_death' && e.attacker_steamid === player && e.tick === h.tick,
+      )
+      if (deaths.length === 1 && deaths[0].user_user_id + 1 === h.victimSlot) {
+        const track = projectFrag(views, deaths[0])
+        if (track) h.projection = track
+      }
     }
   }
   return plays

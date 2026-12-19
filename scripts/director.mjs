@@ -53,7 +53,7 @@ function quietGap(play, hits, clip) {
 // actual recording has passed a visibility check and a native frame-rate check.
 export function direct(plan, seconds) {
   if (plan.mode !== 'auto') return plan
-  let slow
+  const candidates = []
   const settings = {}
   const clips = plan.clips.map((c, i) => {
     const play = plan.selected[Number(c.id.split('_')[0].slice(1)) - 1]
@@ -114,20 +114,23 @@ export function direct(plan, seconds) {
       const at = c.impacts[0] - c.at
       if (at >= 42 && (!clip.camera || at - 12 >= clip.camera.frames)) {
         const scope = sniper(h) && !h.noScope
+        const zoomed = h.projection?.fov < 90
         const score = scope ? (h.line ? 3 : 2) : 1
-        if (!slow || slow.score <= score)
-          slow = {
-            id: c.id,
-            at,
-            score,
-            scope,
-            line: h.line,
-            speeds: [
-              { from: at - 12, to: at - 6, speed: 0.75 },
-              { from: at - 6, to: at + 6, speed: 0.5 },
-              { from: at + 6, to: at + 12, speed: 0.75 },
-            ],
-          }
+        candidates.push({
+          id: c.id,
+          tick: h.tick,
+          seconds: (h.tick - c.start) / (plan.tickRate ?? 64),
+          hasTrack: h.projection?.samples?.length >= 8 && zoomed === scope,
+          at,
+          score,
+          scope,
+          line: h.line,
+          speeds: [
+            { from: at - 12, to: at - 6, speed: 0.75 },
+            { from: at - 6, to: at + 6, speed: 0.5 },
+            { from: at + 6, to: at + 12, speed: 0.75 },
+          ],
+        })
       }
     }
     return clip
@@ -135,34 +138,63 @@ export function direct(plan, seconds) {
   const auto = { clips: settings }
   const out = { ...plan, clips, auto, limitFrames: Math.floor(seconds * 60) }
   const normal = editTimeline(out, auto)
-  if (slow && normal.frames + 16 <= out.limitFrames) {
-    out.slowCandidate = slow
-    const chosen = out.clips.find((c) => c.id === slow.id)
-    chosen.reason += slow.scope ? '。录屏检查通过后慢放并推近狙击命中' : '。录屏检查通过后局部慢放'
+  if (candidates.length) {
+    // Keep the original first choice for compatibility, but let the actual
+    // recordings compete. Spend the time budget on at most one insert.
+    out.details = candidates
+      .reverse()
+      .sort((a, b) => Number(b.hasTrack) - Number(a.hasTrack) || b.score - a.score)
+      .slice(0, 3)
+    const canSlow = normal.frames + 16 <= out.limitFrames
+    if (canSlow) out.slowCandidate = out.details[0]
+    for (const item of out.details) {
+      item.canSlow = canSlow
+      const chosen = out.clips.find((c) => c.id === item.id)
+      chosen.reason += '。合成时核对目标位置、遮挡和运动后决定是否推近'
+    }
   }
   return out
 }
 
 export function conform(plan, custom, checkSlow) {
   const edits = structuredClone(custom ?? plan.auto ?? {})
-  const candidate = plan.slowCandidate
-  let assessment
-  if (!custom && candidate && checkSlow) {
-    assessment = checkSlow(candidate)
-    if (assessment.ok) {
-      edits.clips[candidate.id] = { ...edits.clips[candidate.id], speeds: candidate.speeds }
+  const shortlist = plan.details ?? (plan.slowCandidate ? [plan.slowCandidate] : [])
+  const reviews = []
+  let candidate,
+    assessment,
+    best = -Infinity
+  if (!custom && checkSlow) {
+    for (const item of shortlist) {
+      const index = Number(item.id.split('_')[0].slice(1)) - 1
+      const projection = plan.selected?.[index]?.hits?.find((h) => h.tick === item.tick)?.projection
+      const check = checkSlow({ ...item, projection })
+      const approved = check.ok && item.canSlow !== false
+      const review = { ...check, id: item.id, ok: approved, action: 'hold' }
+      reviews.push(review)
+      if (!approved && !check.focus) continue
+      const quality = item.score + (check.quality ?? 0) + (approved ? 1 : 0)
+      if (quality <= best) continue
+      best = quality
+      candidate = item
+      assessment = review
     }
+    if (assessment) {
+      assessment.action = assessment.ok ? 'slow-push' : 'push'
+      if (assessment.ok) {
+        edits.clips[candidate.id] = { ...edits.clips[candidate.id], speeds: candidate.speeds }
+      }
+    } else assessment = reviews[0]
   }
   const result = editTimeline(plan, edits)
   if (result.frames > plan.limitFrames)
     throw Error('Edited duration exceeds --seconds. Shorten the edit or raise the budget.')
-  if (assessment?.ok && candidate.scope) {
+  if (candidate && (assessment.focus || candidate.scope)) {
     const clip = result.clips.find((c) => c.id === candidate.id)
-    clip.focus = { at: clip.impacts[0] - clip.at, frames: 40, zoom: 1.12 }
+    clip.focus = { ...(assessment.focus ?? { frames: 40, zoom: 1.12 }), at: clip.impacts[0] - clip.at }
   }
   for (const clip of result.clips) {
     const space = mixSpace(clip)
     if (space) clip.space = space
   }
-  return { ...result, applied: edits, assessment }
+  return { ...result, applied: edits, assessment, reviews }
 }

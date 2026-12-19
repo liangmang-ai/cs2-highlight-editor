@@ -6,7 +6,7 @@
 
 - 只用用户指定的文件或目录。完美录像常见于 Windows 的 `%APPDATA%\Wmpvp\demo`。先把指定压缩包里的 .dem 解到本次独立目录，保留原件。只传解出的 .dem，可一次传多份。用于正常 64 tick 的 5v5 SourceTV 录像。
 - 优先用 SteamID64 字符串。没有明确主角时，只有多份 demo 唯一共同玩家才自动选，否则列出名字让用户选。不要用击杀最多的人冒充用户。
-- 单独选片不需要游戏。本地没有 CS2 时停在可用的计划和检查结果，不能声称已录制。只有现成视频时走人工看片，不能从视频虚构 tick。
+- 单独选片不需要游戏。本地没有 CS2 时停在可用的计划和检查结果，不能声称已录制。只有现成视频时用[录屏单点检查](vision.md)配合人工看片，不能从视频虚构 tick。
 
 ```sh
 node scripts/highlights.mjs match.dem --list
@@ -16,8 +16,8 @@ node scripts/highlights.mjs a.dem b.dem --player "玩家名" --seconds 45 --out 
 
 默认 `auto`，45 秒内逐段决定剪法。用户明确只要一类时可指定 `--mode burst`（18 秒连杀）、`clutch`（75 秒残局）、`reverse`（12 秒对手视角）或 `montage`（45 秒传统集锦）。这些旧模式使用实速硬切。时间上限按完整段落筛选。`--patch 14201` 可选，版本数字仅作示例。
 
-- `plan.json` 记录源时钟，`ranked` 是候选，`selected` 是入选顺序，`sources` 含本机路径。`clips[].source` 从 0 起，`start/end` 是 64 tick 左闭右开源区间，`at/frames/impacts` 是精修前 60 fps 帧号。`treatment/reason` 解释每一镜，`auto` 为拟用的剪法，`slowCandidate` 需等录制后检查。分享前去掉非必要的本机路径和玩家标识。
-- `timeline.json` 记录渲染后实际时钟，`at/frames/impacts/dropFrame` 已重新计算。两视角重复同一次命中，统计时排除 `replay`。看 `assessment` 判断是否启用慢放，`cameraUsed` 标明是否接入已审的外景，`music` 记录配乐对齐结果。详见[精修规则](finishing.md)。
+- `plan.json` 记录源时钟，`ranked` 是候选，`selected` 是入选顺序，`sources` 含本机路径。`clips[].source` 从 0 起，`start/end` 是 64 tick 左闭右开源区间，`at/frames/impacts` 是精修前 60 fps 帧号。`treatment/reason` 解释每一镜，`auto` 为拟用的剪法，`details` 列出录制后待检查的候选。`slowCandidate` 仅为预算允许时的首选，可能落选。分享前去掉非必要的本机路径和玩家标识。
+- `timeline.json` 记录渲染后实际时钟，`at/frames/impacts/dropFrame` 已重新计算。两视角重复同一次命中，统计时排除 `replay`。看 `reviews[].action` 和 `vision.html` 复核构图，`assessment.ok` 标记是否真的慢放，`cameraUsed` 标明是否接入已审的外景，`music` 记录配乐对齐结果。详见[精修规则](finishing.md)。
 
 ## 从 demo 到 MP4
 

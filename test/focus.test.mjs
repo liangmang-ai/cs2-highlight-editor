@@ -14,13 +14,25 @@ test(
   (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'cs2-focus-'))
     t.after(() => rmSync(dir, { force: true, recursive: true }))
+    const projection = {
+      aspect: 16 / 9,
+      fov: 40,
+      samples: Array.from({ length: 18 }, (_, i) => ({
+        tick: 162 + i,
+        head: { x: 0.5, y: 0.45 },
+        body: { x: 0.5, y: 0.5 },
+        offset: 0,
+      })),
+    }
     const plan = direct(
       {
         mode: 'auto',
         fps: 60,
         frames: 120,
         dropFrame: 75,
-        selected: [{ hits: [{ tick: 180, fire: 180, setupTick: 150, weapon: 'awp', front: true }] }],
+        selected: [
+          { hits: [{ tick: 180, fire: 180, setupTick: 150, weapon: 'awp', front: true, projection }] },
+        ],
         clips: [{ id: 'p1_1', start: 100, end: 228, at: 0, frames: 120, impacts: [75] }],
       },
       5,
@@ -31,7 +43,7 @@ test(
       '-f',
       'lavfi',
       '-i',
-      'testsrc2=s=320x180:r=120:d=2,drawbox=x=0:w=80:h=ih:t=fill:color=black,drawbox=x=32:w=4:h=ih:t=fill:color=white',
+      "nullsrc=s=320x180:r=120:d=2,geq=lum='if(lt(hypot(X-160,Y-90),75),130+mod(N,15)+40*sin(X*Y),16)':cb=128:cr=128,drawbox=x=145:y=75:w=30:h=40:t=fill:color=white,drawbox=x=156:y=80:w=8:h=36:t=fill:color=black,drawbox=x=32:w=4:h=ih:t=fill:color=white",
       '-f',
       'lavfi',
       '-i',
@@ -47,7 +59,10 @@ test(
     )
     render(dir, plan, { path })
     const timeline = JSON.parse(readFileSync(join(dir, 'timeline.json'), 'utf8'))
+    assert.ok(readFileSync(join(dir, 'vision.html'), 'utf8').includes('慢放推近'))
     assert.equal(timeline.assessment.reason, 'pass')
+    assert.equal(timeline.reviews[0].visual.scopeFrames, 6)
+    assert.equal(timeline.assessment.action, 'slow-push')
     assert.equal(timeline.music.method, 'transient-match')
     assert.equal(timeline.music.matches[0].frame, 83)
     assert.equal(timeline.clips[0].focus.at, 83)
