@@ -27,10 +27,12 @@ node scripts/highlights.mjs a.dem b.dem --player "玩家名" --seconds 45 --out 
 node scripts/highlights.mjs "D:\Demos\match.dem" --player "玩家名" --out "D:\Edits\take-03" --cs2 "D:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe" --hlae "D:\HLAE\HLAE.exe"
 ```
 
-脚本读取游戏 `steam.inf`，跳过不匹配版本，按时间顺序调度 POV，播放至相应 tick 后录制，最后退出该会话。每份 demo 各启一次，对手回放另开一次。运行期间勿同时启动其他 CS2。启动超过两分钟或单会话超过两小时会停止等待，检查客户端再决定如何处理。只有退出后才移除这次创建的随机名称副本和 cfg。不要批量清理用户素材。
+脚本读取游戏 `steam.inf`，跳过不匹配版本，按时间顺序调度 POV，播放至相应 tick 后录制，最后退出该会话。每份 demo 的主角录制各启一次。对手回放和队友接力如有需要，分别另开一次。运行期间勿同时启动其他 CS2。启动超过两分钟或单会话超过两小时会停止等待，检查客户端再决定如何处理。只有退出后才移除这次创建的随机名称副本和 cfg。不要批量清理用户素材。
 
-- 选配本地授权音乐，在录制命令或重新合成命令追加 `--bgm "D:\Music\song.wav"`。自动寻找起音对齐主击杀，失败会提示并保留游戏声。可再加 `--drop 12.3` 手动指定音乐重拍在原曲中的秒数。仅生成计划时不混音，合成时需再传音乐路径。
+- 选配本地授权音乐，在录制命令或重新合成命令追加 `--bgm "D:\Music\song.wav"`。自动寻找起音对齐主击杀或关键结果，失败会提示并保留游戏声。可再加 `--drop 12.3` 手动指定音乐重拍在原曲中的秒数。仅生成计划时不混音，合成时需再传音乐路径。
 - 已有分段录像时，按 `clips[].id` 在计划同级建立 `p1_1` 等子目录，各放一条从对应起点开始的 MP4/MKV/MOV/AVI 和单独 WAV 或内嵌音频。用 `node scripts/highlights.mjs --render take-01` 合成。时长明显不符会中止。计划和成片默认不覆盖，重试可使用新的输出目录并复制计划与录像。
+- `auto` 的零杀闪助可生成 `handoff`。若单独准备录像，在同一输出目录加 `p1_1_team` 等同编号目录，按原片段完全相同的起止 tick 录队友 POV，输入要求与主角相同。缺少对应目录或时长检查不通过时，保留投闪者视角。自动录制会为队友生成独立的 HLAE 调度。确认 `handoffUsed` 为真时画面标有 TEAM POV，且时间没有倒退。若观察位不对，把这条备用录像移出本次工作目录，在新目录重新合成。
+- 在 `marks` 中查起跳、主武器末枪、队友死亡、拆包中断等源 tick，复核时按 `timeline.json` 的 `frame` 跳转。`outcomeFrame` 和助攻事件不加个人击杀数。见[操作与剪法](plays.md)。
 - 录制失败时保留计划并查[排错表](troubleshooting.md)。`spec_mode 2` 和数值槽位沿用原项目，补丁差异见 [HLAE 讨论](https://github.com/advancedfx/advancedfx/issues/1172)。看见第三人称、空镜或错误角色就停，核对游戏版本和观察位，不要只看退出码。
 
 ## 交付前

@@ -8,20 +8,31 @@ export function focusFilter(focus) {
   return `,zoompan=z='${curve}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s=1920x1080:fps=60,setsar=1,settb=1/60,setpts=N`
 }
 
-// Small fixed REPLAY type below the radar, even on FFmpeg builds without
+// Mark a replay or team view below the radar, even on FFmpeg builds without
 // drawtext/libass and on platforms that strip the separate subtitle track.
-export function replayLabel() {
-  const glyphs = [
-    [30, 17, 17, 30, 20, 18, 17],
-    [31, 16, 16, 30, 16, 16, 31],
-    [30, 17, 17, 30, 16, 16, 16],
-    [16, 16, 16, 16, 16, 16, 31],
-    [14, 17, 17, 31, 17, 17, 17],
-    [17, 17, 10, 4, 4, 4, 4],
-  ]
+export function replayLabel(team = false) {
+  const glyphs = team
+    ? [
+        [31, 4, 4, 4, 4, 4, 4],
+        [31, 16, 16, 30, 16, 16, 31],
+        [14, 17, 17, 31, 17, 17, 17],
+        [17, 27, 21, 21, 17, 17, 17],
+        [],
+        [30, 17, 17, 30, 16, 16, 16],
+        [14, 17, 17, 17, 17, 17, 14],
+        [17, 17, 17, 17, 17, 10, 4],
+      ]
+    : [
+        [30, 17, 17, 30, 20, 18, 17],
+        [31, 16, 16, 30, 16, 16, 31],
+        [30, 17, 17, 30, 16, 16, 16],
+        [16, 16, 16, 16, 16, 16, 31],
+        [14, 17, 17, 31, 17, 17, 17],
+        [17, 17, 10, 4, 4, 4, 4],
+      ]
   const boxes = [
-    'drawbox=54:364:138:40:color=0x0b111a@0.90:t=fill',
-    'drawbox=54:364:5:40:color=0xffae42:t=fill',
+    `drawbox=54:364:${team ? 176 : 138}:40:color=0x0b111a@0.90:t=fill`,
+    `drawbox=54:364:5:40:color=${team ? '0x45d6c6' : '0xffae42'}:t=fill`,
   ]
   for (const [i, letter] of glyphs.entries()) {
     for (const [row, value] of letter.entries()) {

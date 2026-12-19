@@ -113,7 +113,11 @@ export function alignMusic(path, plan) {
   const hits = transients(power)
   if (hits.length < 3)
     throw Error('No reliable BGM attacks. Set --drop in seconds or choose a more rhythmic track.')
-  const secondary = new Set(clips.filter((c) => !c.replay).flatMap((c) => c.impacts ?? []))
+  const secondary = new Set(
+    clips
+      .filter((c) => !c.replay)
+      .flatMap((c) => [...(c.impacts ?? []), ...(c.outcomeFrame == null ? [] : [c.outcomeFrame])]),
+  )
   secondary.delete(dropFrame)
   let best
   let top = -Infinity

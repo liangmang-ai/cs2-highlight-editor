@@ -73,6 +73,20 @@ function running() {
   )
 }
 
+// The two views of a flash assist are simultaneous. Record the second on
+// a separate pass so the POV switch cannot hide the throw or the flash.
+export function captureSessions(plan) {
+  return plan.sources.flatMap((source, i) => {
+    const clips = plan.clips.filter((c) => c.source === i)
+    const teammates = clips
+      .filter((c) => c.handoff)
+      .map((c) => ({ ...c, id: c.id + '_team', slot: c.handoff.slot }))
+    return [clips.filter((c) => !c.replay), clips.filter((c) => c.replay), teammates]
+      .filter((batch) => batch.length)
+      .map((batch) => ({ source, clips: batch }))
+  })
+}
+
 // Each run owns only its random demo copy and cfg files. Never attach to a live client.
 export async function capture(dir, plan, args) {
   const exe = resolve(args.cs2)
@@ -81,12 +95,7 @@ export async function capture(dir, plan, args) {
   const game = gameDir(exe)
   for (const f of [exe, loader, dll, join(dirname(loader), 'ffmpeg', 'bin', 'ffmpeg.exe')]) accessSync(f)
   for (const tool of ['ffmpeg', 'ffprobe']) execFileSync(tool, ['-version'])
-  const sessions = plan.sources.flatMap((source, i) =>
-    [false, true].map((replay) => ({
-      source,
-      clips: plan.clips.filter((c) => c.source === i && Boolean(c.replay) === replay),
-    })),
-  )
+  const sessions = captureSessions(plan)
   for (const { source, clips } of sessions) {
     if (!clips.length) continue
     if (running()) throw Error('Close CS2 before offline rendering.')
@@ -132,7 +141,14 @@ export async function capture(dir, plan, args) {
         await sleep(2000)
       }
       await sleep(1500)
-      for (const c of clips) accessSync(join(dir, c.id))
+      for (const c of clips) {
+        try {
+          accessSync(join(dir, c.id))
+        } catch (error) {
+          if (!c.id.endsWith('_team')) throw error
+          console.warn('Missing optional teammate take. Keeping the thrower POV for', c.id)
+        }
+      }
     } finally {
       if (!running()) for (const path of owned) unlinkSync(path)
       else console.warn('Active client. Retained staging files:', owned)

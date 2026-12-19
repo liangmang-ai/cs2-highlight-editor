@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import parser from '@laihoe/demoparser2'
 import { findPlays, assemble } from './plan.mjs'
 import { capture, gamePatch } from './record.mjs'
+import { utilityEvents } from './utility.mjs'
 import { annotate } from './shots.mjs'
 import { direct } from './director.mjs'
 import { render } from './render.mjs'
@@ -36,7 +37,16 @@ function analyze(file, source, player) {
       'round_end',
       'weapon_zoom',
       'weapon_fire',
-      ...(args.mode === 'auto' ? ['fire_bullets', 'bullet_impact'] : []),
+      ...(args.mode === 'auto'
+        ? [
+            'fire_bullets',
+            'bullet_impact',
+            'player_jump',
+            'bomb_abortdefuse',
+            'bomb_exploded',
+            ...utilityEvents,
+          ]
+        : []),
       'weapon_reload',
       'bomb_beginplant',
       'bomb_planted',
@@ -45,18 +55,31 @@ function analyze(file, source, player) {
       'player_death',
       'bomb_defused',
     ],
-    ['team_num', 'user_id', 'yaw', 'X', 'Y', 'Z'],
+    [
+      'team_num',
+      'user_id',
+      'yaw',
+      'X',
+      'Y',
+      'Z',
+      ...(args.mode === 'auto' ? ['health', 'active_weapon_ammo', 'is_airborne'] : []),
+    ],
     ['is_warmup_period', 'total_rounds_played'],
   )
   const ticks = [
     ...new Set(
       events
-        .filter((e) => e.event_name === 'player_death' && e.attacker_steamid === player && e.tick > 0)
+        .filter(
+          (e) =>
+            e.tick > 0 &&
+            ((e.event_name === 'player_death' && e.attacker_steamid === player) ||
+              (args.mode === 'auto' && e.event_name === 'bomb_defused' && e.user_steamid === player)),
+        )
         .map((e) => e.tick - 1),
     ),
   ]
-  if (!ticks.length) return []
-  const rows = parser.parseTicks(file, ['team_num', 'is_alive'], ticks)
+  if (!ticks.length && args.mode !== 'auto') return []
+  const rows = ticks.length ? parser.parseTicks(file, ['team_num', 'is_alive'], ticks) : []
   const plays = findPlays(events, rows, player, args.mode).map((p) => ({ ...p, source }))
   if (args.mode !== 'auto') return plays
   const sampled = [
@@ -144,6 +167,7 @@ async function main() {
       map: sources[p.source].map,
       round: p.round,
       kills: p.hits.length,
+      objective: p.objective?.kind ?? p.support?.kind ?? '',
       HS: p.heads,
       rapid: p.rapid,
       clutch: p.converted ? '1v' + p.clutch : '',

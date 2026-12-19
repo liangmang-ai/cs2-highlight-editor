@@ -1,18 +1,35 @@
+import { sceneIntent, mixSpace, markers } from './context.mjs'
 import { cameraCue } from './angles.mjs'
 import { sniper, clean } from './shots.mjs'
 import { editTimeline } from './timeline.mjs'
 
 function intent(play, clip, hits) {
   if (clip.replay) return ['reverse', '同一枪看对手的视野，保留回放标记']
+  if (clip.outcome === 'flash-assist')
+    return ['flash-assist', '保留投闪与队友击杀的反馈，闪光助攻单独计算']
+  if (clip.outcome === 'defuse') {
+    const o = play.objective
+    const text = o.interrupted
+      ? '保留触包、中断、再拆和成功提示，不推测中断意图'
+      : o.opponentsAlive > 0
+        ? '拆包时仍有对手存活，实速保留进度和最终结果'
+        : '保留实际拆包与成功提示，音乐在拆除完成时恢复'
+    return [play.converted ? 'clutch' : 'defuse', text]
+  }
   if (!hits.length) return ['result', '保留人数变化、目标操作或回合结果']
   if (play.converted || play.defused) return ['clutch', '保留决策、脚步与胜负，主视角实速']
   if (clip.pairedPOV)
     return [
       'reverse',
-      '开枪前视角在 ' + hits[0].aim.ms + ' ms 内转过 ' + hits[0].aim.degrees + '°，实速后切对手回放',
+      (hits[0].tradeTick ? '先交代队友倒下，保留补枪。' : '') +
+        '开枪前视角在 ' +
+        hits[0].aim.ms +
+        ' ms 内转过 ' +
+        hits[0].aim.degrees +
+        '°，实速后切对手回放',
     ]
-  if (hits.some((h) => ['hegrenade', 'inferno'].includes(h.weapon)))
-    return ['utility', '保留道具出手、飞行和命中']
+  const specific = sceneIntent(hits)
+  if (specific) return specific
   if (hits.some((h, i) => i && (h.tick - hits[i - 1].tick <= 96 || h.fire <= hits[i - 1].tick)))
     return ['burst', '连续交火保持实速和完整准星轨迹']
   if (hits.some(sniper)) return ['scope', '保留狙击定位、开火和命中反馈']
@@ -42,7 +59,11 @@ export function direct(plan, seconds) {
     const play = plan.selected[Number(c.id.split('_')[0].slice(1)) - 1]
     const hits = play.hits.filter((h) => h.tick >= c.start && h.tick < c.end)
     const [treatment, reason] = intent(play, c, hits)
-    const clip = { ...c, treatment, reason }
+    const clip = { ...c, treatment, reason, marks: markers(play, c, hits) }
+    if (play.support?.handoff && clip.outcome === 'flash-assist') {
+      clip.handoff = play.support.handoff
+      clip.reason = '先看投闪，具备同段队友录屏时在爆点前切队友视角，助攻不算击杀'
+    }
     const previous = plan.clips[i - 1]
     const crossing = previous && (previous.source !== clip.source || previous.round !== clip.round)
     const h = hits[0]
@@ -58,6 +79,8 @@ export function direct(plan, seconds) {
     }
     if (
       crossing &&
+      ['burst', 'scope', 'duel', 'sequence'].includes(treatment) &&
+      !previous.outcome &&
       !previous.replay &&
       !play.paired &&
       !play.converted &&
@@ -136,6 +159,10 @@ export function conform(plan, custom, checkSlow) {
   if (assessment?.ok && candidate.scope) {
     const clip = result.clips.find((c) => c.id === candidate.id)
     clip.focus = { at: clip.impacts[0] - clip.at, frames: 40, zoom: 1.12 }
+  }
+  for (const clip of result.clips) {
+    const space = mixSpace(clip)
+    if (space) clip.space = space
   }
   return { ...result, applied: edits, assessment }
 }

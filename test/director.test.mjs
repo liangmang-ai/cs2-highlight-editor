@@ -230,7 +230,12 @@ test('obscured headshots never get a reverse angle, alternate opener or slow rep
     const plan = auto([live(100), ...frag(300, 5, 'deagle', { headshot: true, ...flags }), end(600)])
     const cut = conform(plan)
     assert.equal(cut.clips.length, 1)
-    assert.equal(cut.clips[0].treatment, 'duel')
+    assert.equal(
+      cut.clips[0].treatment,
+      flags.thrusmoke ? 'smoke' : flags.penetrated ? 'penetration' : 'blind',
+    )
+    assert.ok(cut.clips[0].space.gain < 1)
+    assert.ok(cut.clips[0].frames >= 190)
     assert.equal(cut.clips[0].camera, undefined)
     assert.equal(plan.slowCandidate, undefined)
   }

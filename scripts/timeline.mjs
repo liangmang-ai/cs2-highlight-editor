@@ -137,6 +137,12 @@ export function editTimeline(plan, edit = {}) {
       frames: length,
       impacts,
     }
+    if (original.marks)
+      clip.marks = original.marks.map((mark) => ({
+        ...mark,
+        frame: at + map(((mark.tick - original.start) * 60) / (plan.tickRate ?? 64)),
+      }))
+    if (original.outcomeFrame != null) clip.outcomeFrame = at + map(original.outcomeFrame - original.at)
     const firstFire = Math.min(...shots.map((shot) => map(shot.fire)))
     guardDissolve(clips.at(-1), clip, firstFire)
     clips.push(clip)

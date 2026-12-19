@@ -1,3 +1,4 @@
+import { musicEnvelope } from './dynamics.mjs'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { focusFilter, replayLabel } from './detail.mjs'
@@ -15,7 +16,7 @@ function probe(path) {
 }
 
 function inputs(dir, c) {
-  if (!/^p\d+_\d+$/.test(c.id) || !Number.isSafeInteger(c.frames) || c.frames < 1)
+  if (!/^p\d+_\d+(_team)?$/.test(c.id) || !Number.isSafeInteger(c.frames) || c.frames < 1)
     throw Error('Invalid clip')
   const folder = join(dir, c.id)
   const paths = readdirSync(folder, { recursive: true }).map((p) => join(folder, p))
@@ -141,11 +142,32 @@ export function render(dir, source, music, custom) {
       c.segments.every((s) => s.speed === 1 || s.from >= c.camera.frames)
     c.cameraUsed = useCamera
     const detail = focusFilter(c.focus) + (c.replay ? replayLabel() : '')
-    const label = useCamera ? '[base]' : `[v${i}]`
+    let partner
+    const switchFrame = c.marks?.find((m) => m.kind === 'handoff')?.frame
+    if (c.handoff && !useCamera && switchFrame != null && existsSync(join(dir, c.id + '_team'))) {
+      try {
+        partner = inputs(dir, { ...c, id: c.id + '_team', frames: c.sourceFrames })
+      } catch (e) {
+        console.warn(e.message, 'Using the original POV for the flash assist.')
+      }
+    }
+    if (c.handoff) c.handoffUsed = !!partner
+    const label = useCamera || partner ? '[base]' : `[v${i}]`
     filters.push(
       `[${v}:v:0]setpts=PTS-STARTPTS,${mix}${retime(c)}fps=60,${size},tpad=stop_mode=clone:stop_duration=0.4,trim=end_frame=${c.frames},${clock}${detail}${label}`,
     )
     gameAudio(filters, c, i, v + paths.length - 1)
+    if (partner) {
+      // Keep the original thrower's sound bed. Cut pictures at one common
+      // source instant without adding a replay or duplicating a gunshot.
+      args.push('-threads', '2', '-i', partner.paths[0])
+      filters.push(
+        `[${index++}:v:0]setpts=PTS-STARTPTS,${retime(c)}fps=60,${size},tpad=stop_mode=clone:stop_duration=0.4,trim=end_frame=${c.frames},${clock}${replayLabel(true)}[mate${i}]`,
+      )
+      filters.push(
+        `[base][mate${i}]overlay=eof_action=pass:repeatlast=0:enable='gte(n,${switchFrame - c.at})',${clock}[v${i}]`,
+      )
+    }
     if (useCamera) {
       const angle = probe(intro).streams.find((s) => s.codec_type === 'video')
       if (!(Number(angle?.duration) * 60 >= c.camera.frames - 0.01))
@@ -173,7 +195,9 @@ export function render(dir, source, music, custom) {
         Math.max(0, offset) +
         ',asetpts=N/SR/TB,adelay=' +
         Math.max(0, -offset) +
-        'S:all=1,volume=0.45,afade=t=out:st=' +
+        'S:all=1,' +
+        musicEnvelope(plan.clips) +
+        ',afade=t=out:st=' +
         Math.max(0, plan.frames / 60 - 0.4) +
         ':d=0.4[bgm]',
       '[game]asplit=2[dry][key]',

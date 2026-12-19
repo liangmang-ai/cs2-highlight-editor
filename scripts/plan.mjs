@@ -1,3 +1,5 @@
+import { withContext, supportBeat, bonus, motif } from './context.mjs'
+import { objectiveBeat } from './objective.mjs'
 import { sniper, clean } from './shots.mjs'
 // Source intervals are [start, end) in demo ticks. The cut clock is 60 fps.
 const rate = 64
@@ -69,9 +71,44 @@ function roundPlay(round, roster, player, mode) {
       validTeam(e.attacker_team_num) &&
       e.user_team_num !== e.attacker_team_num,
   )
-  if (!kills.length) return
-  const team = kills[0].attacker_team_num
   const died = deaths.find((e) => e.user_steamid === player)
+  const auto = mode === 'auto'
+  const objective = auto ? objectiveBeat(events, player, live, result) : null
+  if (objective) {
+    const snapshot = roster.get(objective.tick - 1)
+    objective.opponentsAlive = snapshot?.some(
+      (r) => r.steamid === player && r.team_num === 3 && r.is_alive,
+    )
+      ? snapshot.filter((r) => r.team_num === 2 && r.is_alive).length
+      : null
+  }
+  if (!kills.length) {
+    if (!auto) return
+    const support = objective ? null : supportBeat(events, player, live, died)
+    const beat = objective ?? support
+    if (!beat || !(beat.slot > 0)) return
+    const { start, end, slot } = beat
+    const pressure =
+      objective && (objective.tight || objective.interrupted || objective.opponentsAlive > 0)
+    return {
+      round: live.total_rounds_played + 1,
+      won: result.winner === (support?.team ?? 3),
+      slot,
+      objective,
+      support,
+      defused: !!objective,
+      clutch: 0,
+      converted: false,
+      rapid: 0,
+      heads: 0,
+      score: support ? 14 : pressure ? 25 : 6,
+      activity: [],
+      hits: [],
+      spans: [{ start, end }],
+      frames: frame(end - start),
+    }
+  }
+  const team = kills[0].attacker_team_num
   const won = result.winner === team
   // Verify the actual live state immediately before a kill. Five kills ≠ 1v5.
   let clutch = 0
@@ -94,7 +131,19 @@ function roundPlay(round, roster, player, mode) {
   )
   const narrative = (mode === 'clutch' || mode === 'auto') && converted
   const relevant = narrative ? kills.filter((k) => k.tick >= clutchTick) : kills
-  const hits = relevant.map((k) => engagement(k, actions, live.tick))
+  const hits = relevant.map((k) => {
+    const hit = engagement(k, actions, live.tick)
+    return auto ? withContext(hit, k, events, player, live.tick) : hit
+  })
+  // A low health value can persist through the round. Establish it once.
+  if (auto) {
+    let established = false
+    for (const h of hits) {
+      if (!h.lowHP) continue
+      if (established) delete h.lowHP
+      established = true
+    }
+  }
   const spans = []
   let rapid = 0
   for (const [i, h] of hits.entries()) {
@@ -102,7 +151,7 @@ function roundPlay(round, roster, player, mode) {
     if (gap <= ticks(1.5)) rapid++
     if (h.tick === clutchTick && clutch >= 2)
       h.start = Math.max(live.tick, Math.min(h.start, h.fire - ticks(2)))
-    append(spans, h.start, h.tick + ticks(1), gap <= ticks(6) ? 6 : 0.6)
+    append(spans, h.start, h.tick + (h.tail ?? ticks(1)), gap <= ticks(6) ? 6 : 0.6)
   }
   const last = hits.at(-1).tick
   if (narrative) {
@@ -145,6 +194,15 @@ function roundPlay(round, roster, player, mode) {
       narrative ? 10 : 1,
     )
   }
+  if (objective) {
+    // Re-merge in source order. A late trade or a grenade may need a
+    // pre-roll that starts before the preceding span.
+    spans.push({ start: objective.start, end: objective.end })
+  }
+  if (auto) {
+    const intervals = spans.splice(0).sort((a, b) => a.start - b.start)
+    for (const span of intervals) append(spans, span.start, span.end, 0.6)
+  }
   if (died) {
     if (died.tick <= last) return // posthumous utility needs a different camera
     spans.at(-1).end = Math.min(spans.at(-1).end, died.tick)
@@ -152,6 +210,8 @@ function roundPlay(round, roster, player, mode) {
   const count = hits.length
   const heads = hits.filter((h) => h.headshot).length
   const score =
+    (auto ? bonus(hits) : 0) +
+    (objective?.interrupted || objective?.tight || objective?.opponentsAlive > 0 ? 8 : 0) +
     count * 10 +
     rapid * 5 +
     heads * 2 +
@@ -170,6 +230,7 @@ function roundPlay(round, roster, player, mode) {
     heads,
     score,
     defused: !!defuse,
+    ...(objective && { objective }),
     // Do not accelerate utility, reloads or interactions just because there are no kills.
     activity: events
       .filter(
@@ -242,8 +303,13 @@ function bursts(play) {
 
 function opener(p) {
   const first = p.hits[0]
+  if (!first) return -12
   return (
-    (first.smoke ? -10 : 0) + (first.front ? 3 : 0) + p.rapid * 2 - (first.tick - first.start) / rate
+    (p.objective ? -9 : 0) +
+    (first.smoke || first.blind || first.penetrated ? -10 : 0) +
+    (first.front ? 3 : 0) +
+    p.rapid * 2 -
+    (first.tick - first.start) / rate
   )
 }
 
@@ -293,10 +359,18 @@ function adapt(p, budget) {
     const hits = p.hits.filter((h) => h.tick >= span.start && h.tick < span.end)
     if (hits.length !== 1) continue
     const [h] = hits
-    if (!h.aim?.fast || h.tick - h.fire > ticks(0.25) || span.end - h.tick < ticks(0.3)) continue
+    if (
+      (motif(h) && motif(h) !== 'trade') ||
+      !h.aim?.fast ||
+      h.tick - h.fire > ticks(0.25) ||
+      span.end - h.tick < ticks(0.3)
+    )
+      continue
     const [pair] = reversals({ ...p, hits, spans: [span] })
     if (!pair) continue
     const replay = pair.spans[1]
+    if (h.tradeTick) replay.start = Math.max(replay.start, h.fire - 80, h.tradeTick + 1)
+    if (replay.start > h.fire - 32) continue
     const frames = p.frames + frame(replay.end - replay.start)
     if (frames <= budget) options.push({ i, replay, frames, aim: h.aim })
   }
@@ -346,9 +420,22 @@ export function assemble(plays, seconds, mode = 'montage') {
       play = plays.find((p) => p.source === play.source && p.round === play.round)
     }
     if (play.frames > remaining) continue
-    if (play.hits.length === 1 && selected.length && !play.converted && !play.paired) {
+    if (!play.hits.length && selected.length) {
+      if (play.objective && play.score < 10) continue
+      if (selected.some((s) => (s.objective && play.objective) || (s.support && play.support))) continue
+    }
+    if (
+      play.hits.length === 1 &&
+      selected.some((p) => p.hits.length) &&
+      !play.converted &&
+      !play.paired
+    ) {
       const addsSniper = mode === 'auto' && isolatedSniper(play) && !selected.some(isolatedSniper)
-      if (!addsSniper) continue
+      const type = mode === 'auto' && (play.objective ? 'defuse' : motif(play.hits[0]))
+      const addsStory =
+        type &&
+        !selected.some((s) => (type === 'defuse' ? s.objective : s.hits.some((h) => motif(h) === type)))
+      if (!addsSniper && !addsStory) continue
     }
     selected.push(play)
     remaining -= play.frames
@@ -357,11 +444,14 @@ export function assemble(plays, seconds, mode = 'montage') {
   if (!selected.length)
     throw Error('No complete ' + mode + ' candidate fits. Check player, round data and --seconds.')
   // Reserve the payoff. Lead with a readable burst. Alternate weapons where possible.
-  const closer = selected.shift()
+  // A support cue can open a short reel without displacing its only
+  // first-person finish. A pressured defuse may still be the main payoff.
+  const finish = selected[0].support ? selected.findIndex((p) => p.hits.length) : 0
+  const [closer] = selected.splice(Math.max(0, finish), 1)
   selected.sort((a, b) => opener(b) - opener(a))
   for (let i = 1; i < selected.length; i++) {
-    const prev = selected[i - 1].hits.at(-1).weapon
-    const j = selected.findIndex((p, index) => index >= i && p.hits[0].weapon !== prev)
+    const prev = selected[i - 1].hits.at(-1)?.weapon
+    const j = selected.findIndex((p, index) => index >= i && p.hits[0]?.weapon !== prev)
     if (j > i) selected.splice(i, 0, ...selected.splice(j, 1))
   }
   selected.push(closer)
@@ -369,6 +459,7 @@ export function assemble(plays, seconds, mode = 'montage') {
   const clips = selected.flatMap((play, i) =>
     play.spans.map((span, j) => {
       const hits = play.hits.filter((h) => h.tick >= span.start && h.tick < span.end)
+      const outcome = play.objective ?? play.support
       const clip = {
         id: 'p' + (i + 1) + '_' + (j + 1),
         source: play.source,
@@ -378,13 +469,31 @@ export function assemble(plays, seconds, mode = 'montage') {
         at: frames,
         frames: frame(span.end - span.start),
         impacts: hits.map((h) => frames + frame(h.tick - span.start)),
+        ...(outcome &&
+          !span.replay &&
+          outcome.tick >= span.start &&
+          outcome.tick < span.end && {
+            outcome: outcome.kind,
+            outcomeFrame: frames + frame(outcome.tick - span.start),
+          }),
       }
       frames += clip.frames
       return clip
     }),
   )
   const impacts = clips.filter((c) => !c.replay).flatMap((c) => c.impacts)
+  const closerOutcome = clips.at(-1).outcomeFrame
+  const firstEvent = clips.find((c) => !c.replay && (c.impacts.length || c.outcomeFrame != null))
+  const keepLastFrag =
+    closer.converted &&
+    !closer.objective?.tight &&
+    !closer.objective?.interrupted &&
+    !(closer.objective?.opponentsAlive > 0)
   const dropFrame =
-    mode === 'clutch' || (mode === 'auto' && closer.converted) ? impacts.at(-1) : impacts[0]
+    mode === 'auto' && closerOutcome != null && !keepLastFrag
+      ? closerOutcome
+      : mode === 'clutch' || (mode === 'auto' && closer.converted)
+        ? impacts.at(-1)
+        : (firstEvent.impacts[0] ?? firstEvent.outcomeFrame)
   return { mode, fps: 60, tickRate: rate, frames, dropFrame, clips, selected, ranked }
 }
