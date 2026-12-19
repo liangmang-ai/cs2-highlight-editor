@@ -1,0 +1,14 @@
+{
+  "name": "cs2-highlight-editor",
+  "private": true,
+  "engines": {
+    "node": ">=20.1"
+  },
+  "scripts": {
+    "test": "node --test",
+    "highlights": "node scripts/highlights.mjs"
+  },
+  "dependencies": {
+    "@laihoe/demoparser2": "0.42.3"
+  }
+}

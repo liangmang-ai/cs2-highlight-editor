@@ -1,0 +1,313 @@
+// Source intervals are [start, end) in demo ticks. The cut clock is 60 fps.
+const rate = 64
+const ticks = (seconds) => Math.round(rate * seconds)
+const gun = (event) => event.weapon?.replace(/^weapon_/, '')
+const validTeam = (team) => team === 2 || team === 3
+
+function facing(e) {
+  if (![e.attacker_X, e.attacker_Y, e.user_X, e.user_Y, e.user_yaw].every(Number.isFinite)) return false
+  const bearing = (Math.atan2(e.attacker_Y - e.user_Y, e.attacker_X - e.user_X) * 180) / Math.PI
+  return Math.abs(((bearing - e.user_yaw + 540) % 360) - 180) <= 60
+}
+
+// Keep the start of the actual burst, including a scope or HE setup.
+// A previous unrelated shot at another angle shouldn't buy five seconds of dead air.
+function engagement(kill, actions, start) {
+  const shots = actions.filter(
+    (e) =>
+      e.tick <= kill.tick &&
+      e.tick >= kill.tick - ticks(4) &&
+      e.event_name === 'weapon_fire' &&
+      gun(e) === gun(kill),
+  )
+  let fire = shots.at(-1)?.tick ?? kill.tick
+  for (const shot of shots.reverse()) {
+    if (fire - shot.tick > ticks(0.42)) break
+    fire = shot.tick
+  }
+  const setup = actions.filter(
+    (e) =>
+      e.tick <= fire &&
+      fire - e.tick <= ticks(2.5) &&
+      (e.event_name === 'weapon_zoom' || gun(e) === 'hegrenade'),
+  )
+  return {
+    victimSlot: Number.isInteger(kill.user_user_id) ? kill.user_user_id + 1 : null,
+    tick: kill.tick,
+    weapon: gun(kill),
+    headshot: !!kill.headshot,
+    front: facing(kill),
+    smoke: !!kill.thrusmoke,
+    noScope: !!kill.noscope,
+    fire,
+    start: Math.max(start, Math.min(fire - ticks(1.25), (setup[0]?.tick ?? fire) - ticks(0.45))),
+  }
+}
+
+function append(spans, start, end, bridge) {
+  const tail = spans.at(-1)
+  if (tail && start <= tail.end + ticks(bridge)) tail.end = Math.max(tail.end, end)
+  else spans.push({ start, end })
+}
+
+function roundPlay(round, roster, player, mode) {
+  const { events, live, result } = round
+  const deaths = events.filter((e) => e.event_name === 'player_death')
+  const kills = deaths.filter(
+    (e) =>
+      e.attacker_steamid === player &&
+      e.user_steamid !== player &&
+      validTeam(e.user_team_num) &&
+      validTeam(e.attacker_team_num) &&
+      e.user_team_num !== e.attacker_team_num,
+  )
+  if (!kills.length) return
+  const team = kills[0].attacker_team_num
+  const died = deaths.find((e) => e.user_steamid === player)
+  const won = result.winner === team
+  // Verify the actual live state immediately before a kill. Five kills ≠ 1v5.
+  let clutch = 0
+  let clutchTick
+  for (const k of kills) {
+    const rows = roster.get(k.tick - 1) ?? []
+    const alive = rows.filter((r) => r.is_alive && validTeam(r.team_num))
+    const allies = alive.filter((r) => r.team_num === team)
+    const enemies = alive.length - allies.length
+    if (allies.length === 1 && allies[0].steamid === player && enemies > clutch) {
+      clutch = enemies
+      clutchTick = k.tick
+    }
+  }
+  const converted = clutch >= 2 && won && !died
+  const actions = events.filter(
+    (e) =>
+      e.user_steamid === player &&
+      ['weapon_fire', 'weapon_zoom', 'hegrenade_detonate'].includes(e.event_name),
+  )
+  const narrative = mode === 'clutch' && converted
+  const relevant = narrative ? kills.filter((k) => k.tick >= clutchTick) : kills
+  const hits = relevant.map((k) => engagement(k, actions, live.tick))
+  const spans = []
+  let rapid = 0
+  for (const [i, h] of hits.entries()) {
+    const gap = i ? h.tick - hits[i - 1].tick : Infinity
+    if (gap <= ticks(1.5)) rapid++
+    if (h.tick === clutchTick && clutch >= 2)
+      h.start = Math.max(live.tick, Math.min(h.start, h.fire - ticks(2)))
+    append(spans, h.start, h.tick + ticks(1), gap <= ticks(6) ? 6 : 0.6)
+  }
+  const last = hits.at(-1).tick
+  if (narrative) {
+    // Keep the change in odds and objective play. Bridge reloads, scope changes,
+    // repositioning and short waits, but elide long rotations without events.
+    const loss = deaths.filter((d) => d.user_team_num === team && d.tick < clutchTick).at(-1)
+    const beats = [...spans]
+    if (loss && clutchTick - loss.tick <= ticks(12)) {
+      beats.push({ start: Math.max(live.tick, loss.tick - ticks(0.4)), end: loss.tick + ticks(1) })
+    }
+    for (const e of events) {
+      if ((e.user_steamid !== player && e.event_name !== 'bomb_planted') || e.tick < hits[0].start)
+        continue
+      if (
+        [
+          'bomb_beginplant',
+          'bomb_planted',
+          'bomb_begindefuse',
+          'bomb_defused',
+          'weapon_reload',
+          'weapon_zoom',
+        ].includes(e.event_name)
+      ) {
+        beats.push({
+          start: Math.max(live.tick, e.tick - ticks(0.5)),
+          end: Math.min(e.tick + ticks(1), result.tick + ticks(1)),
+        })
+      }
+    }
+    spans.length = 0
+    for (const b of beats.sort((a, b) => a.start - b.start)) append(spans, b.start, b.end, 10)
+  }
+  const defuse = events.find((e) => e.event_name === 'bomb_defused' && e.user_steamid === player)
+  if (won && !died && (converted || defuse || result.tick - last <= ticks(2))) {
+    // A separated result beat shows the actual defuse/win instead of a long rotation.
+    append(
+      spans,
+      Math.max(last, result.tick - ticks(defuse ? 1.8 : 1)),
+      result.tick + ticks(narrative ? 1.8 : 1.15),
+      narrative ? 10 : 1,
+    )
+  }
+  if (died) {
+    if (died.tick <= last) return // posthumous utility needs a different camera
+    spans.at(-1).end = Math.min(spans.at(-1).end, died.tick)
+  }
+  const count = hits.length
+  const heads = hits.filter((h) => h.headshot).length
+  const score =
+    count * 10 +
+    rapid * 5 +
+    heads * 2 +
+    (converted ? clutch * 7 : 0) +
+    (won ? 3 : 0) +
+    (defuse ? 4 : 0) +
+    hits.filter((h) => h.front && !h.smoke).length * 2 +
+    hits.filter((h) => h.noScope).length * 3 -
+    (spans.length - 1) * 2
+  return {
+    round: live.total_rounds_played + 1,
+    won,
+    clutch,
+    converted,
+    rapid,
+    heads,
+    score,
+    defused: !!defuse,
+    slot: Number.isInteger(relevant[0].attacker_user_id) ? relevant[0].attacker_user_id + 1 : null,
+    hits,
+    spans,
+    frames: spans.reduce((sum, s) => sum + frame(s.end - s.start), 0),
+  }
+}
+
+const frame = (delta) => Math.round((delta * 60) / rate)
+
+export function findPlays(events, snapshots, player, mode = 'montage') {
+  const roster = new Map()
+  for (const row of snapshots) {
+    if (!roster.has(row.tick)) roster.set(row.tick, [])
+    roster.get(row.tick).push(row)
+  }
+  const plays = []
+  let round
+  // On some Valve demos round_start is flagged warmup even in the first real round.
+  // Process same-tick kills before round_end, regardless of parser event order.
+  const order = (e) => ({ round_start: -2, round_freeze_end: -1, round_end: 1 })[e.event_name] ?? 0
+  for (const e of [...events].sort((a, b) => a.tick - b.tick || order(a) - order(b))) {
+    if (e.event_name === 'round_start') round = null
+    if (e.is_warmup_period) continue
+    if (e.event_name === 'round_freeze_end') round = { live: e, events: [] }
+    if (!round) continue
+    if (e.event_name === 'round_end') {
+      const play = roundPlay({ ...round, result: e }, roster, player, mode)
+      if (play) plays.push(play)
+      round = null
+    } else round.events.push(e)
+  }
+  return plays
+}
+
+// Only claim the kills visible in a single continuous burst.
+function bursts(play) {
+  return play.spans.flatMap((span) => {
+    const hits = play.hits.filter((h) => h.tick >= span.start && h.tick < span.end)
+    if (hits.length < 2) return []
+    const rapid = hits.filter((h, i) => i && h.tick - hits[i - 1].tick <= ticks(1.5)).length
+    const heads = hits.filter((h) => h.headshot).length
+    return [
+      {
+        source: play.source,
+        round: play.round,
+        slot: play.slot,
+        won: play.won,
+        hits,
+        rapid,
+        heads,
+        spans: [span],
+        frames: frame(span.end - span.start),
+        score: hits.length * 10 + rapid * 6 + heads * 2 + (hits[0].front && !hits[0].smoke ? 4 : 0),
+      },
+    ]
+  })
+}
+
+function opener(p) {
+  const first = p.hits[0]
+  return (
+    (first.smoke ? -10 : 0) + (first.front ? 3 : 0) + p.rapid * 2 - (first.tick - first.start) / rate
+  )
+}
+
+// Paired views use separate capture sessions, but the same source tick.
+// Only use a fresh duel. A mid-spray reversal would hide the preceding transfer.
+function reversals(play) {
+  const first = play.hits[0]
+  if (
+    !first.front ||
+    first.smoke ||
+    !(first.victimSlot > 0) ||
+    first.victimSlot === play.slot ||
+    ['hegrenade', 'inferno', 'world'].includes(first.weapon)
+  )
+    return []
+  const end = Math.min(play.spans[0].end, first.tick + ticks(0.75))
+  if (play.hits[1]?.tick < end || end - first.tick < ticks(0.3)) return []
+  const spans = [
+    { start: first.start, end },
+    { start: first.start, end: first.tick + ticks(0.3), replay: true, slot: first.victimSlot },
+  ]
+  return [
+    {
+      source: play.source,
+      round: play.round,
+      slot: play.slot,
+      won: play.won,
+      hits: [first],
+      heads: Number(first.headshot),
+      rapid: 0,
+      spans,
+      frames: spans.reduce((n, s) => n + frame(s.end - s.start), 0),
+      score: 10 + Number(first.headshot) * 5 + Number(first.noScope) * 3 + Number(play.won),
+    },
+  ]
+}
+
+export function assemble(plays, seconds, mode = 'montage') {
+  let pool
+  if (mode === 'reverse') pool = plays.flatMap(reversals)
+  else if (mode === 'burst') pool = plays.flatMap(bursts)
+  else if (mode === 'clutch') pool = plays.filter((p) => p.converted)
+  else if (mode === 'montage') pool = plays
+  else throw Error('Expected --mode burst, clutch, reverse or montage')
+  const ranked = [...pool].sort((a, b) => b.score - a.score || a.frames - b.frames)
+  const selected = []
+  let remaining = Math.floor(seconds * 60)
+  for (const play of ranked) {
+    if (play.frames > remaining) continue
+    if (play.hits.length === 1 && selected.length && !play.converted) continue
+    selected.push(play)
+    remaining -= play.frames
+    if (mode !== 'montage') break
+  }
+  if (!selected.length)
+    throw Error('No complete ' + mode + ' candidate fits. Check player, round data and --seconds.')
+  // Reserve the payoff. Lead with a readable burst. Alternate weapons where possible.
+  const closer = selected.shift()
+  selected.sort((a, b) => opener(b) - opener(a))
+  for (let i = 1; i < selected.length; i++) {
+    const prev = selected[i - 1].hits.at(-1).weapon
+    const j = selected.findIndex((p, index) => index >= i && p.hits[0].weapon !== prev)
+    if (j > i) selected.splice(i, 0, ...selected.splice(j, 1))
+  }
+  selected.push(closer)
+  let frames = 0
+  const clips = selected.flatMap((play, i) =>
+    play.spans.map((span, j) => {
+      const hits = play.hits.filter((h) => h.tick >= span.start && h.tick < span.end)
+      const clip = {
+        id: 'p' + (i + 1) + '_' + (j + 1),
+        source: play.source,
+        round: play.round,
+        slot: play.slot,
+        ...span,
+        at: frames,
+        frames: frame(span.end - span.start),
+        impacts: hits.map((h) => frames + frame(h.tick - span.start)),
+      }
+      frames += clip.frames
+      return clip
+    }),
+  )
+  const impacts = clips.flatMap((c) => c.impacts)
+  const dropFrame = mode === 'clutch' ? impacts.at(-1) : impacts[0]
+  return { mode, fps: 60, tickRate: rate, frames, dropFrame, clips, selected, ranked }
+}
