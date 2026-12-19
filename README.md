@@ -15,7 +15,7 @@ cs2-highlight-editor/
 ├── scripts/
 │   └── agy_world_cam.js          # Deterministic world-space 3D Steadicam script for HLAE
 └── references/
-    └── troubleshooting.md        # 19 verified Windows + CS2 + HLAE + audio pitfalls & fixes
+    └── troubleshooting.md        # 23 verified Windows + CS2 + HLAE + audio pitfalls & fixes
 ```
 
 ## Installation (Antigravity)

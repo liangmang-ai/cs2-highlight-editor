@@ -21,10 +21,13 @@ Follow this battle-tested pipeline to produce smooth, zero-flicker, Virre/Smooth
    - Always inspect `parseHeader(dem)` first and **skip outdated `patch_version` demos** (old patches hang CS2 on load).
    - Identify the user's `steamid` (typically the player appearing across all provided demos) and extract their exact **`user_id`** via `parseTicks(dem, ['name', 'user_id', 'team_num'], [tick])`.
    - **Never** use player name strings in `spec_player` (leading spaces / UTF-8 Chinese break console matching). Always lock spectator by integer slot: **`spec_player <user_id + 1>`**.
-   - Select compact, high-action highlights (fast 2K/3K/4K, multi-headshots, wallbangs, utility kills, clutches).
+   - **Prioritize same-round multi-kills & front-on gunfights ("正面硬刚")**:
+     - Avoid filling a montage with isolated 1Ks or backstab/camping kills. Prefer **2K/3K/4K/ACE rounds**, multi-headshot pistol rounds, rapid spray transfers (`dt <= 1.5s`), and crisp AWP multi-kills.
+     - Compute the victim's facing angle (`angToAttacker = atan2(a.Y - v.Y, a.X - v.X)` vs `victim.yaw`) via `parseTicks`: prioritize front-on duels (`|diff| <= 60°`) and open, non-smoke-obscured kills.
    - **Query `weapon_fire` + `hegrenade_detonate` alongside `player_death`** (`parseEvents(dem, ['weapon_fire', 'player_death', 'hegrenade_detonate'], [], ['steamid'])`):
      - Locate the **exact first bullet fired** (`weapon_fire`) before each kill so POV cuts begin right as shooting starts (`firstShot - 0.05s`), never mid-spray or after the enemy is already dead.
      - Detect **utility/multi-kill chains** (e.g., Kill 3 AK spray → HE grenade throw → Kill 4 HE explosion within ~6 seconds): record them as **one continuous 300fps clip** instead of splitting them (splitting loses the grenade throw and weapon action in between).
+   - **Numbered selection-cut workflow**: When multiple demos yield many multi-kill rounds (8–15+), render a showcase cut with persistent bottom-left numbered badges (`#01 // MAP ROUND PLAY`) so the user can review everything in one pass and simply name numbers to keep or drop.
 
 ## 2. HLAE Offline 300fps Recording Setup
 
@@ -52,7 +55,7 @@ Use the bundled HLAE script [agy_world_cam.js](./scripts/agy_world_cam.js) via `
 - **World-space anchor (zero mouse jitter)**: Locks `anchor.yaw` once on frame 0 and applies ultra-gentle low-pass tracking (`alpha = 0.015 @ 300fps`) to the player's body position only—never parent camera orbit angles to the player's live mouse aim.
 - **Deterministic frame stepping**: Advances `t = frameIdx / totalFrames` on every rendered 300fps frame—never use `Date.now()` or nonexistent `e.curTime`.
 - **QuickJS GC protection**: Keep `AdvancedfxConCommand` references attached to `globalThis[NS]` so QuickJS never garbage-collects registered commands.
-- **Action-only framing & no kill spoilers**: Time 3D orbits to real setup, weapon draws, flames/smoke, or mid-montage transitions in open map areas (never empty running or doorway clips). **For the opening 3D Steadicam shot, stop the orbit BEFORE the player's first bullet (`weapon_fire`)** so the 3D opener builds anticipation and never spoils Kill 1 before cutting to POV.
+- **Action-only open-space framing & no kill spoilers**: Place 3D orbits only in wide open map areas (e.g. Mirage A Site, Dust2 open streets) to prevent wall/pillar clipping, and always inspect the orbit contact sheet before mastering (trim out any wall-clipped frames). **For the opening 3D Steadicam shot, stop the orbit BEFORE the player's first bullet (`weapon_fire`)** so the 3D opener builds anticipation and never spoils Kill 1 before cutting to POV.
 
 ## 4. Virre + Smoothie + Velocity Post-Production (FFmpeg)
 
@@ -68,9 +71,10 @@ Use the bundled HLAE script [agy_world_cam.js](./scripts/agy_world_cam.js) via `
    - Never use 5x–6x Benny Hill fast-forwards through empty rotations—cut cleanly between actual gunfights.
    - Avoid full-screen `fadewhite`/`fadeblack` strobing and popping letterbox bars. Use full 16:9, natural crisp grading (`eq=contrast=1.07:saturation=1.14:gamma=0.99,unsharp=5:5:0.4:5:5:0.0,vignette=PI/7`), Virre-style bottom-left player nameplate, and smooth `0.20–0.26s` `xfade=transition=dissolve` + audio `acrossfade`.
 4. **Mix Real Gunshots + Beat-Synced BGM (Zero-Clipping Mastering)**:
-   - Analyze BGM energy envelope (decode mono 8kHz PCM via FFmpeg) to locate the exact main Drop timestamp, then offset BGM `-ss` so the Drop lands directly on Round 1's first headshot.
-   - Keep intermediate game audio lossless (`pcm_f32le` 48kHz). High-pass normal-speed gunshots (`highpass=f=95`, `volume=0.78`) so game rumble never clashes with BGM 808 bass.
-   - Duck BGM gently behind gunshots with `sidechaincompress=threshold=0.06:ratio=2.4:attack=8:release=140:makeup=1`, mix with `amix=inputs=2:duration=first:dropout_transition=0:normalize=0` (avoiding FFmpeg's default -6 dB auto-halving), and finish with a transparent lookahead limiter `alimiter=level_in=1.0:level_out=0.90:limit=0.89:attack=5:release=60:asc=1` + 320 kbps AAC.
+   - **Music taste & fetching**: Prefer clean, melodic high-energy EDM/NCS fragmovie anthems (e.g. *Lost Sky - Fearless pt.II*, Virre-style tracks with a clear vocal/drop hook) over harsh/repetitive cowbell Phonk unless the user explicitly asks for Phonk. If `yt-dlp` hits YouTube bot-checks on shared proxy IPs, use **SoundCloud search (`scsearch1:<track>`)** with `--proxy` for fast, clean downloads.
+   - Analyze BGM energy envelope (and listen via `read_file`) to locate the exact main Drop timestamp, then offset BGM `-ss` so the Drop lands directly on Round 1's first headshot.
+   - Keep intermediate game audio lossless (`pcm_f32le` 48kHz). High-pass normal-speed gunshots (`highpass=f=95`, `volume=0.80`) so game rumble never clashes with BGM sub-bass.
+   - Duck BGM gently behind gunshots with `sidechaincompress=threshold=0.06:ratio=2.4:attack=8:release=140:makeup=1`, keep hot-mastered BGM at `volume=0.50–0.55`, mix with `amix=inputs=2:duration=first:dropout_transition=0:normalize=0` (avoiding FFmpeg's default -6 dB auto-halving), and finish with a transparent lookahead limiter `alimiter=level_in=1.0:level_out=0.85:limit=0.84:attack=5:release=60:asc=1` + 320 kbps AAC (reliably hits `-13 to -15 dB` mean and `<= -1.0 dB` true peak).
 5. **Universal Timebase & Zero-B-Frame Export**:
    - Before `xfade`, normalize every input with `fps=60,settb=1/60000,format=yuv420p` and `aresample=48000` (prevents `xfade` fractional frame-rate mismatch errors).
    - Export with universal hardware-decoder-safe flags:
@@ -78,7 +82,7 @@ Use the bundled HLAE script [agy_world_cam.js](./scripts/agy_world_cam.js) via `
 
 ## 5. Mandatory Visual & Audio Verification Before Delivery
 
-Before handing any video to the user, always generate and inspect with `read_file`:
+Before handing any video to the user, always generate (using `-frames:v 1 -update 1` for clean single-image output) and inspect with `read_file`:
 
 1. **Full 1fps storyboard** (`fps=1,scale=480:270,tile=5x6`): Verify every second shows real action—no frozen world camera, no doorway clipping, no Steam toast overlays, no knife-running filler.
 2. **Key-moment close-up sheets** (`fps=4` around Kill 1 drop and multi-kill/utility chains with `%{pts\:hms}` timestamps): Verify opening shots are included, BGM drop lands on the kill (not after), post-kill hold is visible, and grenade throws/sprays are intact.
