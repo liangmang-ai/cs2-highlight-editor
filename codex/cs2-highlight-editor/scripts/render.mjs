@@ -1,0 +1,337 @@
+import { reviewPage } from './review.mjs'
+import { musicEnvelope } from './dynamics.mjs'
+import { execFileSync } from 'node:child_process'
+import { join } from 'node:path'
+import { focusFilter, replayLabel } from './detail.mjs'
+import { conform } from './director.mjs'
+import { alignMusic } from './music.mjs'
+import { inspectShot } from './vision.mjs'
+import { existsSync, readdirSync, writeFileSync } from 'node:fs'
+
+function probe(path) {
+  return JSON.parse(
+    execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', path], {
+      encoding: 'utf8',
+    }),
+  )
+}
+
+function inputs(dir, c) {
+  if (!/^p\d+_\d+(_team)?$/.test(c.id) || !Number.isSafeInteger(c.frames) || c.frames < 1)
+    throw Error('Invalid clip')
+  const folder = join(dir, c.id)
+  const paths = readdirSync(folder, { recursive: true }).map((p) => join(folder, p))
+  const videos = paths.filter((p) => /\.(mp4|mkv|avi|mov)$/i.test(p))
+  const wav = paths.filter((p) => /\.wav$/i.test(p))
+  if (videos.length !== 1 || wav.length > 1)
+    throw Error('Expected one capture and at most one WAV in ' + folder)
+  const info = probe(videos[0])
+  const video = info.streams.find((s) => s.codec_type === 'video')
+  const audio = (wav.length ? probe(wav[0]) : info).streams.find((s) => s.codec_type === 'audio')
+  if (!video || !audio) throw Error('Missing video or gunshot audio in ' + folder)
+  const [n, d] = video.avg_frame_rate.split('/').map(Number)
+  const duration = Number(video.duration ?? info.format.duration)
+  if (
+    !Number.isFinite(duration) ||
+    Math.abs(duration - c.frames / 60) > 0.09 ||
+    (audio.duration && Math.abs(Number(audio.duration) - duration) > 0.12)
+  ) {
+    throw Error('Capture timing mismatch in ' + folder + ' (check tick offsets, fps and WAV)')
+  }
+  return { paths: [...videos, ...wav], fps: n / d, aspect: video.width / video.height }
+}
+
+// One video stream throughout. Splitting a 300 fps take and queuing all its
+// later frames while a concat waits for the first range can exhaust memory.
+function retime(c) {
+  if (c.segments.every((s) => s.speed === 1)) return ''
+  let end = c.frames
+  let expr
+  for (const s of c.segments.toReversed()) {
+    end -= s.frames
+    const value = `${end * 1000}+(PTS-${s.from * 1000})*${s.frames}/${s.to - s.from}`
+    expr = expr ? `if(lt(PTS,${s.to * 1000}),${value},${expr})` : value
+  }
+  return "settb=1/60000,setpts='" + expr + "',"
+}
+
+function gameAudio(filters, c, i, input) {
+  const prefix = `[${input}:a:0]aresample=48000,aformat=channel_layouts=stereo,apad,atrim=end_sample=${c.sourceFrames * 800},asetpts=N/SR/TB,highpass=f=75,`
+  const finish = `afade=t=in:d=0.008,afade=t=out:st=${Math.max(0, c.frames / 60 - 0.015)}:d=0.015[a${i}]`
+  if (c.segments.every((s) => s.speed === 1)) return filters.push(prefix + finish)
+  const labels = c.segments.map((_, j) => `[part${i}_${j}]`).join('')
+  filters.push(prefix + 'asplit=' + c.segments.length + labels)
+  const parts = c.segments.map((s, j) => {
+    const output = `[audio${i}_${j}]`
+    const tempo =
+      s.frames === s.to - s.from
+        ? ''
+        : `asetrate=${Math.round((48000 * (s.to - s.from)) / s.frames)},aresample=48000,`
+    filters.push(
+      `[part${i}_${j}]atrim=start_sample=${s.from * 800}:end_sample=${s.to * 800},asetpts=N/SR/TB,${tempo}apad,atrim=end_sample=${s.frames * 800},asetpts=N/SR/TB${output}`,
+    )
+    return output
+  })
+  filters.push(parts.join('') + 'concat=n=' + parts.length + ':v=0:a=1,' + finish)
+}
+
+const size =
+  'scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p'
+const clock = 'settb=1/60,setpts=N'
+
+function splice(filters, plan) {
+  let video = '[v0]',
+    audio = '[a0]'
+  for (let i = 1; i < plan.clips.length; i++) {
+    const c = plan.clips[i]
+    const d = c.dissolve
+    const joinV = d
+      ? `xfade=transition=fade:duration=${d / 60}:offset=${c.at / 60}`
+      : 'concat=n=2:v=1:a=0'
+    const joinA = d ? `acrossfade=ns=${d * 800}` : 'concat=n=2:v=0:a=1'
+    filters.push(video + `[v${i}]${joinV},fps=60,${clock}[vid${i}]`)
+    filters.push(audio + `[a${i}]${joinA},asetpts=N/SR/TB[snd${i}]`)
+    video = `[vid${i}]`
+    audio = `[snd${i}]`
+  }
+  filters.push(video + 'format=yuv420p[video]', audio + 'anull[game]')
+}
+
+export function render(dir, source, music, custom) {
+  const target = join(dir, 'highlights.mp4')
+  if (existsSync(target)) throw Error('Move the previous highlights.mp4 before rendering again.')
+  const sources = new Map(source.clips.map((c) => [c.id, inputs(dir, c)]))
+  const plan = conform(source, custom, (item) =>
+    inspectShot(sources.get(item.id), item, process.env.CS2_BODY_MODEL),
+  )
+  for (const review of plan.reviews) {
+    console.log(review.id, review.action, review.reason)
+    if (review.reason === 'model-failed')
+      console.warn('Check CS2_PYTHON and CS2_BODY_MODEL. Keeping the original POV.')
+  }
+  let alignment
+  if (music) {
+    if (music.drop !== undefined) alignment = { drop: music.drop, method: 'manual' }
+    else {
+      try {
+        alignment = alignMusic(music.path, plan)
+      } catch (e) {
+        console.warn(e.message, 'Rendering with game sound only.')
+        alignment = { method: 'game-only', reason: e.message }
+        music = undefined
+      }
+    }
+  }
+  const args = ['-v', 'error', '-nostdin', '-n', '-filter_complex_threads', '4']
+  const filters = []
+  let index = 0
+  for (const [i, c] of plan.clips.entries()) {
+    const { paths, fps } = sources.get(c.id)
+    const v = index
+    for (const path of paths) {
+      args.push('-threads', '2', '-i', path)
+      index++
+    }
+    const mix =
+      fps >= 295
+        ? c.segments.some((s) => s.speed < 1)
+          ? 'tmix=frames=2,'
+          : "tmix=frames=5:weights='1 2 4 2 1',"
+        : ''
+    const intro = join(dir, 'angles', c.id + '.mp4')
+    const useCamera =
+      !!c.camera &&
+      existsSync(intro) &&
+      c.segments.every((s) => s.speed === 1 || s.from >= c.camera.frames)
+    c.cameraUsed = useCamera
+    const detail = focusFilter(c.focus) + (c.replay ? replayLabel() : '')
+    let partner
+    const switchFrame = c.marks?.find((m) => m.kind === 'handoff')?.frame
+    if (c.handoff && !useCamera && switchFrame != null && existsSync(join(dir, c.id + '_team'))) {
+      try {
+        partner = inputs(dir, { ...c, id: c.id + '_team', frames: c.sourceFrames })
+      } catch (e) {
+        console.warn(e.message, 'Using the original POV for the flash assist.')
+      }
+    }
+    if (c.handoff) c.handoffUsed = !!partner
+    const label = useCamera || partner ? '[base]' : `[v${i}]`
+    filters.push(
+      `[${v}:v:0]setpts=PTS-STARTPTS,${mix}${retime(c)}fps=60,${size},tpad=stop_mode=clone:stop_duration=0.4,trim=end_frame=${c.frames},${clock}${detail}${label}`,
+    )
+    gameAudio(filters, c, i, v + paths.length - 1)
+    if (partner) {
+      // Keep the original thrower's sound bed. Cut pictures at one common
+      // source instant without adding a replay or duplicating a gunshot.
+      args.push('-threads', '2', '-i', partner.paths[0])
+      filters.push(
+        `[${index++}:v:0]setpts=PTS-STARTPTS,${retime(c)}fps=60,${size},tpad=stop_mode=clone:stop_duration=0.4,trim=end_frame=${c.frames},${clock}${replayLabel(true)}[mate${i}]`,
+      )
+      filters.push(
+        `[base][mate${i}]overlay=eof_action=pass:repeatlast=0:enable='gte(n,${switchFrame - c.at})',${clock}[v${i}]`,
+      )
+    }
+    if (useCamera) {
+      const angle = probe(intro).streams.find((s) => s.codec_type === 'video')
+      if (!(Number(angle?.duration) * 60 >= c.camera.frames - 0.01))
+        throw Error('Short or invalid camera take: ' + intro)
+      args.push('-threads', '2', '-i', intro)
+      filters.push(
+        `[${index++}:v:0]setpts=PTS-STARTPTS,fps=60,${size},trim=end_frame=${c.camera.frames},${clock}[angle]`,
+      )
+      filters.push(
+        `[base][angle]overlay=eof_action=pass:repeatlast=0:enable='lt(n,${c.camera.frames})',${clock}[v${i}]`,
+      )
+    }
+  }
+  splice(filters, plan)
+  let bus = '[game]'
+  if (music) {
+    const offset = Math.round(alignment.drop * 48000) - plan.dropFrame * 800
+    if (Number(probe(music.path).format.duration) * 48000 < plan.frames * 800 + offset)
+      throw Error('BGM too short after drop alignment')
+    args.push('-i', music.path)
+    filters.push(
+      '[' +
+        index +
+        ':a:0]aresample=48000,aformat=channel_layouts=stereo,atrim=start_sample=' +
+        Math.max(0, offset) +
+        ',asetpts=N/SR/TB,adelay=' +
+        Math.max(0, -offset) +
+        'S:all=1,' +
+        musicEnvelope(plan.clips) +
+        ',afade=t=out:st=' +
+        Math.max(0, plan.frames / 60 - 0.4) +
+        ':d=0.4[bgm]',
+      '[game]asplit=2[dry][key]',
+      '[bgm][key]sidechaincompress=threshold=0.06:ratio=2.4:attack=8:release=140[duck]',
+      '[dry][duck]amix=inputs=2:duration=first:normalize=0[mixed]',
+    )
+    bus = '[mixed]'
+  }
+  const subtitles = []
+  if (plan.clips.some((c) => c.replay)) {
+    const stamp = (frame) =>
+      new Date(Math.round((frame * 1000) / 60)).toISOString().slice(11, 23).replace('.', ',')
+    const cues = plan.clips
+      .filter((c, i) => c.replay || plan.clips[i + 1]?.replay)
+      .map((c, i) =>
+        [
+          i + 1,
+          stamp(c.at) + ' --> ' + stamp(c.at + c.frames),
+          c.replay ? '回放 · 对手视角 / REPLAY' : '第一视角 / POV',
+        ].join('\n'),
+      )
+    const file = join(dir, 'perspective.srt')
+    writeFileSync(file, cues.join('\n\n') + '\n')
+    args.push('-i', file)
+    subtitles.push(
+      '-map',
+      index + Number(Boolean(music)) + ':s:0',
+      '-c:s',
+      'mov_text',
+      '-disposition:s:0',
+      'default',
+    )
+  }
+  filters.push(bus + 'alimiter=limit=0.8:level=0:latency=1[audio]')
+
+  const graph = join(dir, 'filters.txt')
+  writeFileSync(graph, filters.join(';\n'))
+  execFileSync(
+    'ffmpeg',
+    [
+      ...args,
+      '-filter_complex_script',
+      graph,
+      '-map',
+      '[video]',
+      '-map',
+      '[audio]',
+      ...subtitles,
+      '-c:v',
+      'libx264',
+      '-preset',
+      'fast',
+      '-profile:v',
+      'main',
+      '-level',
+      '4.2',
+      '-crf',
+      '17',
+      '-maxrate',
+      '18M',
+      '-bufsize',
+      '36M',
+      '-bf',
+      '0',
+      '-g',
+      '60',
+      '-fps_mode',
+      'cfr',
+      '-r',
+      '60',
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '320k',
+      '-ar',
+      '48000',
+      '-movflags',
+      '+faststart',
+      target,
+    ],
+    { stdio: 'inherit' },
+  )
+  const { fps = 60, frames, dropFrame, clips, assessment, applied } = plan
+  writeFileSync(
+    join(dir, 'timeline.json'),
+    JSON.stringify(
+      {
+        fps,
+        frames,
+        dropFrame,
+        clips,
+        assessment: assessment && {
+          id: assessment.id,
+          action: assessment.action,
+          ok: assessment.ok,
+          reason: assessment.reason,
+        },
+        reviews: plan.reviews,
+        applied,
+        music: alignment ?? { method: 'game-only' },
+      },
+      null,
+      2,
+    ) + '\n',
+  )
+  if (plan.reviews.length) writeFileSync(join(dir, 'vision.html'), reviewPage(plan.reviews))
+  const info = probe(target)
+  const v = info.streams.find((s) => s.codec_type === 'video')
+  const a = info.streams.find((s) => s.codec_type === 'audio')
+  if (
+    Number(v.nb_frames) !== plan.frames ||
+    v.avg_frame_rate !== '60/1' ||
+    !a ||
+    Math.abs(Number(a.duration) - plan.frames / 60) > 0.04
+  ) {
+    throw Error('Check output frame count and A/V sync')
+  }
+  execFileSync('ffmpeg', [
+    '-v',
+    'error',
+    '-nostdin',
+    '-n',
+    '-i',
+    target,
+    '-vf',
+    'fps=1,scale=320:180,tile=5x6',
+    '-q:v',
+    '3',
+    join(dir, 'review-%03d.jpg'),
+  ])
+  console.log(target, v.nb_frames, 'frames. Check POV, gunshots and review sheets before delivery.')
+}
