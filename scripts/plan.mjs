@@ -1,3 +1,4 @@
+import { sniper, clean } from './shots.mjs'
 // Source intervals are [start, end) in demo ticks. The cut clock is 60 fps.
 const rate = 64
 const ticks = (seconds) => Math.round(rate * seconds)
@@ -32,12 +33,17 @@ function engagement(kill, actions, start) {
       (e.event_name === 'weapon_zoom' || gun(e) === 'hegrenade'),
   )
   return {
+    fired: !!shots.length,
+    setupTick: setup[0]?.tick ?? fire,
+    yaw: kill.attacker_yaw,
     victimSlot: Number.isInteger(kill.user_user_id) ? kill.user_user_id + 1 : null,
     tick: kill.tick,
     weapon: gun(kill),
     headshot: !!kill.headshot,
     front: facing(kill),
     smoke: !!kill.thrusmoke,
+    blind: !!kill.attackerblind,
+    penetrated: Number(kill.penetrated ?? 0),
     noScope: !!kill.noscope,
     fire,
     start: Math.max(start, Math.min(fire - ticks(1.25), (setup[0]?.tick ?? fire) - ticks(0.45))),
@@ -46,8 +52,10 @@ function engagement(kill, actions, start) {
 
 function append(spans, start, end, bridge) {
   const tail = spans.at(-1)
-  if (tail && start <= tail.end + ticks(bridge)) tail.end = Math.max(tail.end, end)
-  else spans.push({ start, end })
+  if (tail && start <= tail.end + ticks(bridge)) {
+    tail.start = Math.min(tail.start, start)
+    tail.end = Math.max(tail.end, end)
+  } else spans.push({ start, end })
 }
 
 function roundPlay(round, roster, player, mode) {
@@ -84,7 +92,7 @@ function roundPlay(round, roster, player, mode) {
       e.user_steamid === player &&
       ['weapon_fire', 'weapon_zoom', 'hegrenade_detonate'].includes(e.event_name),
   )
-  const narrative = mode === 'clutch' && converted
+  const narrative = (mode === 'clutch' || mode === 'auto') && converted
   const relevant = narrative ? kills.filter((k) => k.tick >= clutchTick) : kills
   const hits = relevant.map((k) => engagement(k, actions, live.tick))
   const spans = []
@@ -162,6 +170,18 @@ function roundPlay(round, roster, player, mode) {
     heads,
     score,
     defused: !!defuse,
+    // Do not accelerate utility, reloads or interactions just because there are no kills.
+    activity: events
+      .filter(
+        (e) =>
+          (e.user_steamid === player &&
+            ['weapon_fire', 'weapon_reload', 'weapon_zoom', 'hegrenade_detonate'].includes(
+              e.event_name,
+            )) ||
+          e.event_name.startsWith('bomb_'),
+      )
+      .map((e) => e.tick),
+
     slot: Number.isInteger(relevant[0].attacker_user_id) ? relevant[0].attacker_user_id + 1 : null,
     hits,
     spans,
@@ -234,6 +254,9 @@ function reversals(play) {
   if (
     !first.front ||
     first.smoke ||
+    first.blind ||
+    first.penetrated > 0 ||
+    !(play.slot > 0) ||
     !(first.victimSlot > 0) ||
     first.victimSlot === play.slot ||
     ['hegrenade', 'inferno', 'world'].includes(first.weapon)
@@ -261,22 +284,75 @@ function reversals(play) {
   ]
 }
 
+// A fast turn gets the victim's view only after the shooter finishes the
+// exchange. Never interrupt a transfer, or replay unrelated frags in the span.
+function adapt(p, budget) {
+  if (p.converted || p.defused || p.clutch >= 2 || !(p.slot > 0)) return p
+  const options = []
+  for (const [i, span] of p.spans.entries()) {
+    const hits = p.hits.filter((h) => h.tick >= span.start && h.tick < span.end)
+    if (hits.length !== 1) continue
+    const [h] = hits
+    if (!h.aim?.fast || h.tick - h.fire > ticks(0.25) || span.end - h.tick < ticks(0.3)) continue
+    const [pair] = reversals({ ...p, hits, spans: [span] })
+    if (!pair) continue
+    const replay = pair.spans[1]
+    const frames = p.frames + frame(replay.end - replay.start)
+    if (frames <= budget) options.push({ i, replay, frames, aim: h.aim })
+  }
+  if (!options.length) return p
+  const { i, replay, frames } = options.sort(
+    (a, b) => b.aim.degreesPerSecond - a.aim.degreesPerSecond,
+  )[0]
+  const spans = p.spans.slice()
+  spans[i] = { ...spans[i], pairedPOV: true }
+  spans.splice(i + 1, 0, replay)
+  return { ...p, spans, frames, paired: true, score: p.score + 5 }
+}
+
+// A single clean AWP/Scout shot can contribute a distinct beat even when
+// faster multi-kills outrank it. Never pad the reel with repeated singles.
+function isolatedSniper(p) {
+  return p.hits.some(
+    (h) =>
+      sniper(h) &&
+      clean(h) &&
+      !h.noScope &&
+      !h.aim?.fast &&
+      p.spans.some(
+        (s) =>
+          !s.replay &&
+          h.tick >= s.start &&
+          h.tick < s.end &&
+          s.end - h.tick >= 26 &&
+          p.hits.filter((k) => k.tick >= s.start && k.tick < s.end).length === 1,
+      ),
+  )
+}
+
 export function assemble(plays, seconds, mode = 'montage') {
   let pool
-  if (mode === 'reverse') pool = plays.flatMap(reversals)
+  if (mode === 'auto') pool = plays.map((p) => adapt(p, Math.floor(seconds * 60)))
+  else if (mode === 'reverse') pool = plays.flatMap(reversals)
   else if (mode === 'burst') pool = plays.flatMap(bursts)
   else if (mode === 'clutch') pool = plays.filter((p) => p.converted)
   else if (mode === 'montage') pool = plays
-  else throw Error('Expected --mode burst, clutch, reverse or montage')
+  else throw Error('Expected --mode auto, burst, clutch, reverse or montage')
   const ranked = [...pool].sort((a, b) => b.score - a.score || a.frames - b.frames)
   const selected = []
   let remaining = Math.floor(seconds * 60)
-  for (const play of ranked) {
+  for (let play of ranked) {
+    if (play.paired && (play.frames > remaining || selected.some((p) => p.paired))) {
+      play = plays.find((p) => p.source === play.source && p.round === play.round)
+    }
     if (play.frames > remaining) continue
-    if (play.hits.length === 1 && selected.length && !play.converted) continue
+    if (play.hits.length === 1 && selected.length && !play.converted && !play.paired) {
+      const addsSniper = mode === 'auto' && isolatedSniper(play) && !selected.some(isolatedSniper)
+      if (!addsSniper) continue
+    }
     selected.push(play)
     remaining -= play.frames
-    if (mode !== 'montage') break
+    if (!['auto', 'montage'].includes(mode)) break
   }
   if (!selected.length)
     throw Error('No complete ' + mode + ' candidate fits. Check player, round data and --seconds.')
@@ -307,7 +383,8 @@ export function assemble(plays, seconds, mode = 'montage') {
       return clip
     }),
   )
-  const impacts = clips.flatMap((c) => c.impacts)
-  const dropFrame = mode === 'clutch' ? impacts.at(-1) : impacts[0]
+  const impacts = clips.filter((c) => !c.replay).flatMap((c) => c.impacts)
+  const dropFrame =
+    mode === 'clutch' || (mode === 'auto' && closer.converted) ? impacts.at(-1) : impacts[0]
   return { mode, fps: 60, tickRate: rate, frames, dropFrame, clips, selected, ranked }
 }

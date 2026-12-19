@@ -1,70 +1,51 @@
-# 精修参考
+# 运镜、变速、转场与音乐卡点
 
-以下是原项目的 Windows 起步参数，按需要手动使用。自动版走硬切、实速和原声，运行方式以 [运行与验收](run.md) 为准。CS2 不同补丁对观察指令的处理有差异，先试一段并核对持枪手、ID 和地图。不要把慢动作、封面、3D 或转场当作每一条片子的固定工序。
+先按事件决定哪里不能动，再看录到的画面能否支持精修。以下数值是 64 tick demo、60 fps 成片的试剪初值。选择顺序见 [director.mjs](../scripts/director.mjs)。默认全自动，下面的调整只用于复查或用户提出的额外要求。
 
-局部变速后，用变速前各段的「源时长 ÷ 播放速度」求和，减去所有重叠时间，再加目标所在段到目标帧的变速后时间。按输出帧重算卡点。举例，前段 2 秒，接 0.5 秒源片以 0.5 倍速播放，与下一段重叠 0.2 秒，下一段实速第 1 秒的命中出现在成片 3.8 秒。开镜、弹着和回合提示不跨溶解。响度和真峰值须在 AAC 解码后实测。
+## 1. 先保护速度感
 
-## 2. HLAE Offline 300fps Recording Setup
+- **扫转**。同一窗口内相邻击杀不超过 96 tick，或第二杀的连射从第一杀之前就开始，整段保持 1 倍。即使第一枪有大角度定位，也不在扫射中切对手或放慢。道具连招、独活取胜和拆包也优先保留实速。只根据事件不能断言每个双杀都是扫转，需要看准星是否换过目标。
+- **快速定位**。以实际连射的第一发为基准，取之前 18 tick 加开火当 tick 的俯仰、偏航。[检测器](../scripts/aim.mjs)比较三维视线，处理 ±180° 跨界。要求短暂稳定后，3–10 tick 内净转向至少 18°，平均至少 200°/秒，净转角占累计路径至少九成。动作应在开枪前至多 2 tick 结束。缺样、异常跳变、过早到位、来回抖动都不判快。记录的是回放视角，不测反应时间。
+- **对手回放**。仅在独立交火、首发至击杀最多 16 tick、对手大致面向主角、两个观察槽位有效且没有穿烟、穿透或主角致盲标记时考虑。全片最多一处。先给主角实速，再从同一源时间看对手。不要根据爆头单独触发。第二遍画面有固定 REPLAY 字样和可选中英文字幕，复查死亡后是否切到第三人。
+- **间歇**。两次交火之间，给上次命中和下次准备各留一秒。剩余至少 80 tick 且没有相关开火、换弹、开镜、道具或包事件时，仅将中间一段提至 1.2 倍。听到关键脚步或骗枪就撤回。程序不能仅凭事件表确认无声。
 
-1. **Ensure `ffmpeg.exe` is inside HLAE**:
-   - The official HLAE `.zip` release does **not** bundle `ffmpeg.exe`. Copy a working `ffmpeg.exe` into `<hlae>\ffmpeg\bin\ffmpeg.exe` before using `mirv_streams`.
-2. **Launch CS2 via Node.js `child_process.spawn` (never PowerShell `Start-Process -ArgumentList`)**:
-   - Pass `-customLoader -noGui -autoStart -hookDllPath "<hlae>\x64\AfxHookSource2.dll" -programPath "<cs2.exe>" -cmdLine "-steam -worldwide -insecure +sv_lan 1 -console -novid -window -w 1920 -h 1080"`.
-   - `-worldwide` skips the CN/Global server selector popup; `-insecure` is mandatory with HLAE.
-3. **Mandatory Stability ConVars (Zero Flicker / Zero Stutter)**:
-   - **`cl_demo_predict 0`** — **CRITICAL.** Disables CS2 TrueView client prediction, which otherwise causes violent alternating-frame camera jumping on Perfect World / SourceTV demos.
-   - `sv_cheats 1`, `r_low_latency 0`, `engine_no_focus_sleep 0`, `snd_mute_losefocus 0`, `snd_mix_async 0`, `spec_autodirector 0`, `demo_ui_mode 0`, `spec_show_xray 0`, `tv_nochat 1`, `cl_showfps 0`, `snd_musicvolume 0`.
-4. **Always use Deterministic Offline Rendering (`host_framerate 300` + `mirv_streams`)**:
-   - Never use real-time screen capture (`ddagrab` / OBS) for final renders: real-time capture introduces uneven frame pacing ("一顿一顿的") and breaks if windows overlap CS2.
-   - Configure `mirv_streams record screen enabled 1`, `mirv_streams record screen settings afxFfmpegYuv420p`, `mirv_streams record fps 300`, and `mirv_streams record startMovieWav 1` (for POV clips to capture sample-exact gunshots & headshot dinks).
-5. **Split Timed Actions into Separate `.cfg` Files**:
-   - Never put `;` inside quoted `mirv_cmd addAtTick` strings (Source 2 splits on `;` at parse time and triggers `quit` immediately).
-   - Write tiny `prep`, `start`, and `end` `.cfg` files in `<CS2>\game\csgo\cfg\` and schedule via `mirv_cmd addAtTick <tick> exec <file.cfg>`.
-6. **Keep POV Sessions Separate from 3D Orbit Sessions & Explicitly Lock `spec_mode 2`**:
-   - In CS2, `spec_mode 2` = In-Eye POV, `3` = Chase, `4` = Free-cam. Always put **`spec_mode 2`** explicitly in every POV `prepCfg`/`startCfg` (Round 1 or Chase-mode starts otherwise stay stuck in 3rd-person even after `spec_player`). Do not spam `spec_player`/`spec_mode` per frame, and record POV clips and 3D orbit clips in separate CS2 sessions.
+## 2. 狙击只放大值得看的瞬间
 
-## 3. World-Space 3D Steadicam Camera Orbits
+选一个独立、没有明显遮挡或快速转向的命中。优先有枪线依据的开镜狙击，其次其他狙击或正面干净单点。连续狙击仍先保留整段准星运动。可用空间不足时不强加效果。
 
-Use the bundled HLAE script [agy_world_cam.js](../scripts/agy_world_cam.js) via `mirv_script_load`, then set the target player with `agy_world_target <steamid64>` and arm each shot with `agy_world_orbit <totalFrames> [startDeg] [endDeg] [startDist] [endDist] [startZ] [endZ]`:
+1. 原始命中帧记作 K。K−12 到 K−6 用 0.75 倍，K−6 到 K+6 用 0.5 倍，K+6 到 K+12 回到 0.75 倍。区间右端不含，其他部分 1 倍。源 24 帧变成 40 帧，主命中向后 8 帧左右。实际由源 tick 统一量化。
+2. [可见性检查](../scripts/visibility.mjs)要求约 120 fps 以上的源。对命中前后约四分之一秒取 7 张中心区域亮度图，检查闪白、黑屏、纹理骤降、突变或冻结。证据不足时保留实速。它不能识别敌人，也不能排除所有墙体。审片要看开枪前、开枪、缩回掩体三处。
+3. 通过检查的开镜狙击在这 40 帧中平滑推近画面中心，命中处最大 1.12 倍，随后恢复完整 HUD。若裁掉了需要看的击杀栏或边缘对手，撤回推近。只放大已有画面，不把屏幕中心画成虚构弹着点。
+4. `slowCandidate.line` 有值时可按[枪线侧推](camera-api.md#狙击复盘的枪线侧推)另录复盘镜头。`nearby-impact` 表示同一人同 tick 的唯一弹着事件位于目标附近，仍不能保证它就是命中点。`estimated-aim` 是从开枪原点沿视角投影到目标距离，忽略散布，只作相机构图参考。坐标冲突、穿墙、同一枪多人死亡或射线偏远时不生成指令。默认合成不会加入这段额外复盘。
 
-- **World-space anchor (zero mouse jitter)**: Locks `anchor.yaw` once on frame 0 and applies ultra-gentle low-pass tracking (`alpha = 0.015 @ 300fps`) to the player's body position only—never parent camera orbit angles to the player's live mouse aim.
-- **Deterministic frame stepping**: Advances `t = frameIdx / totalFrames` on every rendered 300fps frame—never use `Date.now()` or nonexistent `e.curTime`.
-- **QuickJS GC protection**: Keep `AdvancedfxConCommand` references attached to `globalThis[NS]` so QuickJS never garbage-collects registered commands.
-- **Action-only open-space framing & no kill spoilers**: Place 3D orbits only in wide open map areas (e.g. Mirage A Site, Dust2 open streets) to prevent wall/pillar clipping, and always inspect the orbit contact sheet before mastering (trim out any wall-clipped frames). **For the opening 3D Steadicam shot, stop the orbit BEFORE the player's first bullet (`weapon_fire`)** so the 3D opener builds anticipation and never spoils Kill 1 before cutting to POV.
+## 3. 机位和转场
 
-## 4. Virre + Smoothie + Velocity Post-Production (FFmpeg)
+- 只对安全的开场提议 30–60 帧的外景。近距离连续转向时用横移，投掷用短弧线，普通架点可肩后推近。朝向锁在第一帧，位置跟随。侧向和运动曲线见[机位命令](camera-api.md)。所有开火、开镜或更早动作之前必须留至少 20 帧 POV。
+- 先手工核对同一掩体、屏幕移动方向、运动终点与墙体。将从 `camera.startTick` 开始、至少覆盖 `camera.frames` 帧的已复核镜头放在计划目录的 `angles/p1_1.mp4`。合成只替换开头画面，保留原音和总时长。没有文件就保留 POV。文件夹名取实际片段编号。
+- 同轮、反打、连续动作优先硬切。跨回合时地图或武器变化且两端留有余量、没有已知动作抢切，才允许 8 帧线性叠化，声音同步交叉淡化。看到两个准星重影或切断换枪时撤掉。默认不会在枪口制造白闪。
+- 静音看前后两镜。让观众能说出新位置、现在是谁的视角、刚才那枪有没有重复。只在有对应原始素材时插入队友或观众反应。
 
-1. **Smoothie-style weighted motion blur (300fps → 60fps)**:
-   - Normal 1.0x POV segments: `tmix=frames=5:weights='1 2 4 2 1',fps=60`.
-   - 3D Steadicam slow-mo (`0.50x–0.60x`): `tmix=frames=3:weights='1 2 1',fps=60`.
-2. **Lossless Velocity slow-mo & Editorial Pacing**:
-   - **Generous breathing room (show game sense & composure)**: Unless cutting rapid back-to-back kills, give each engagement **`1.2–2.0s` pre-shot setup** (peek, jiggle, double-zoom, HE throw) and **`0.8–1.2s` post-kill hold** so the viewer appreciates the player's positioning, flicks, and composure—never cut kills too short.
-   - **Continuous multi-kill / utility chains**: When a multi-kill includes follow-up suppression sprays or a grenade throw (`weapon_fire weapon_hegrenade`) leading into the next kill, keep it as one unbroken clip—use gentle `1.20x–1.25x` ramps through brief lulls (e.g. blind-spray or grenade flight) and drop back to `1.0x` for the grenade pull/throw so the viewer sees the full play.
-   - **Slow-mo video + tape-speed audio**: With 300fps input, slow key headshots / explosions to `0.35x–0.38x` (`105–114fps → 60fps`, `tmix=frames=2:weights='1 1'`). **NEVER use `atempo` (WSOLA) below `0.9x` on gunshots/explosions**—it creates severe robotic/electric-mic buzzing. Instead, use **true tape-speed pitch drop**: `asetrate=<srcRate*spd>,aresample=48000:filter_size=64:kaiser_beta=10,highpass=f=50,lowpass=f=2200,volume=0.45` with `0.03s` micro-fades (`afade`). (Native SWR Kaiser sinc works everywhere; avoid `resampler=soxr`, which fails on many Windows FFmpeg builds.)
-   - **Beat alignment**: Use plan.dropFrame at real speed. Recompute on the output timeline after any speed or transition changes.
-   - **Never slow-mo cover ducks ("慢放看墙")**: Good CS2 players often counter-strafe behind a wall/box the millisecond they fire a 1-tap. Before placing slow-mo on any kill, check a **10fps close-up contact sheet** around `killTick`: if the player immediately ducks behind cover, keep that kill at crisp `1.0x` and reserve slow-mo strictly for kills where the crosshair stays in the open on the enemy/muzzle flash.
-3. **Clean Cinema Aesthetics (No Filler, No Harsh Flashes)**:
-   - Never use 5x–6x Benny Hill fast-forwards through empty rotations—cut cleanly between actual gunfights.
-   - Avoid full-screen `fadewhite`/`fadeblack` strobing and popping letterbox bars. Use full 16:9, natural crisp grading (`eq=contrast=1.07:saturation=1.14:gamma=0.99,unsharp=5:5:0.4:5:5:0.0,vignette=PI/7`), Virre-style bottom-left player nameplate, and smooth `0.20–0.26s` `xfade=transition=dissolve` + audio `acrossfade`.
-4. **Mix Real Gunshots + Beat-Synced BGM (Zero-Clipping Mastering)**:
-   - **Music**: Use a local track the user can publish. With no usable track, preserve game audio alone.
-   - Listen to locate the intended accent. Measure the final rendered offset against the chosen impact.
-   - Keep intermediate game audio lossless (`pcm_f32le` 48kHz). High-pass normal-speed gunshots (`highpass=f=95`, `volume=0.80`) so game rumble never clashes with BGM sub-bass.
-   - Duck BGM gently behind gunshots with `sidechaincompress=threshold=0.06:ratio=2.4:attack=8:release=140:makeup=1`, keep hot-mastered BGM at `volume=0.50–0.55`, mix with `amix=inputs=2:duration=first:dropout_transition=0:normalize=0` (avoiding FFmpeg's default -6 dB auto-halving), and finish with a transparent lookahead limiter `alimiter=level_in=1.0:level_out=0.85:limit=0.84:attack=5:release=60:asc=1` + 320 kbps AAC and measure the decoded export.
-5. **Universal Timebase & Zero-B-Frame Export**:
-   - Before `xfade`, normalize every input with `fps=60,settb=1/60000,format=yuv420p` and `aresample=48000` (prevents `xfade` fractional frame-rate mismatch errors).
-   - Export with universal hardware-decoder-safe flags:
-     `-c:v libx264 -profile:v main -level 4.2 -crf 17 -maxrate 18M -bufsize 36M -bf 0 -g 60 -fps_mode cfr -r 60 -pix_fmt yuv420p -c:a aac -b:a 320k -ar 48000 -movflags +faststart`.
+## 4. 用声音服务主击杀
 
-## 5. Mandatory Visual & Audio Verification Before Delivery
+1. 先完成变速和重叠，再计算每个命中在成片中的帧号。通常主拍落第一杀。压轴为核实的残局时落最后一杀。回放不增加配乐命中数。
+2. 只使用指定的本地配乐。[分析器](../scripts/music.mjs)用 8 kHz 单声道、5 ms 分箱，在前 10 分钟比较约 10 ms 的起音和前 30 ms 的能量。至少要有三个可信起音。扫描能覆盖完整成片的偏移，比较主拍强度、停顿后进入的对比度和其他命中在 ±50 ms 内的吻合程度。只平移一次配乐。强起音可能是人声，不能当成节拍或乐句识别器。
+3. 混音保留 48 kHz 游戏声。变速段音高随时间一起改变，音乐不变调。配乐初始音量系数 0.45，游戏声侧链压低配乐，输出经过限幅。复听低声脚步、枪声和最后回合提示。人工选拍可传 `--drop 12.3`，即把原曲第 12.3 秒对到主击杀。明确的 0 也有效。
+4. 复核 `timeline.json` 的 `music.matches` 和 `errorMs`。数值只描述事件与起音的位置，不能代替试听。自动分析不可靠时记录 `game-only` 及原因。
 
-Before handing any video to the user, always generate (using numbered output for multiple pages, reserving `-frames:v 1 -update 1` for single images) and inspect with available media tools:
+## 5. 小范围返修
 
-1. **Full 1fps storyboard** (`fps=1,scale=480:270,tile=5x6`): Verify every second shows real action—no frozen world camera, no doorway clipping, no Steam toast overlays, no knife-running filler.
-2. **Key-moment close-up sheets** (`fps=4` around Kill 1 drop and multi-kill/utility chains with `%{pts\:hms}` timestamps): Verify opening shots are included, BGM drop lands on the kill (not after), post-kill hold is visible, and grenade throws/sprays are intact.
-3. **Consecutive 6-frame grid** (`select='between(n,0,5)',tile=3x2`): Verify zero alternating-frame flicker and zero double-exposed ghosting.
-4. **Full audio audit** (export temporary MP3 and listen with an audio-capable tool + `volumedetect`): Verify zero slow-mo buzzing/static, clean gunshot/BGM balance, and `max_volume <= -0.5 dB` (zero clipping).
+保持 `plan.json` 和录制素材不变。在另一份工作目录中用 `node scripts/highlights.mjs --render take-B --edit edit.json`。编辑单整体替代自动变速、叠化与推近，空对象 `{}` 恢复实速硬切。要保留部分自动效果，从 `timeline.json` 的 `applied` 复制后再改。已录的反打仍保留，若要去掉反打，需重新选片。移开 `angles` 可恢复 POV 开场。
 
-## 6. High-CTR Video Cover / Thumbnail Generation
+```json
+{
+  "clips": {
+    "p1_1": { "speeds": [{ "from": 60, "to": 84, "speed": 0.5 }] },
+    "p2_1": { "dissolve": 8 }
+  },
+  "cue": { "clip": "p2_1", "impact": 1 }
+}
+```
 
-After the montage is locked, extract the cleanest 1080p peak-action hero frame (e.g., 3D Steadicam opener, over-the-shoulder CT pistol angle, or AWP muzzle-blast frame) and generate a 16:9 (`1920x1080`) esports thumbnail only if requested, using an available image generator (referencing the real gameplay frame for map/skin authenticity) with dramatic rim lighting, depth-of-field bokeh, and crisp bold title typography suitable for Bilibili / YouTube.
+换成实际编号和空档。速度范围按片段局部、未变速的 60 fps 帧号，左闭右开，有序且不能重叠。倍率 0.25–2，未写区间保持实速。叠化写在后一镜，0–15 个成片帧。命中序号从 1 起。自动模式的成片不能超过原时长上限。输出音视频共用量化后的边界，一帧对应 800 个 48 kHz 样本。
+
+用户另要封面时，优先从实片挑出敌人可见、准星清晰、局势可读的一帧。只标真实的回合与击杀数。手机尺寸看不清时，先减少文字并保留主体。

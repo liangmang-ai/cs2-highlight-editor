@@ -1,6 +1,10 @@
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
-import { readdirSync, writeFileSync } from 'node:fs'
+import { focusFilter, replayLabel } from './detail.mjs'
+import { conform } from './director.mjs'
+import { alignMusic } from './music.mjs'
+import { inspectSlow } from './visibility.mjs'
+import { existsSync, readdirSync, writeFileSync } from 'node:fs'
 
 function probe(path) {
   return JSON.parse(
@@ -32,51 +36,133 @@ function inputs(dir, c) {
   ) {
     throw Error('Capture timing mismatch in ' + folder + ' (check tick offsets, fps and WAV)')
   }
-  return { paths: [...videos, ...wav], blend: n / d >= 295 }
+  return { paths: [...videos, ...wav], fps: n / d }
 }
 
-export function render(dir, plan, music) {
+// One video stream throughout. Splitting a 300 fps take and queuing all its
+// later frames while a concat waits for the first range can exhaust memory.
+function retime(c) {
+  if (c.segments.every((s) => s.speed === 1)) return ''
+  let end = c.frames
+  let expr
+  for (const s of c.segments.toReversed()) {
+    end -= s.frames
+    const value = `${end * 1000}+(PTS-${s.from * 1000})*${s.frames}/${s.to - s.from}`
+    expr = expr ? `if(lt(PTS,${s.to * 1000}),${value},${expr})` : value
+  }
+  return "settb=1/60000,setpts='" + expr + "',"
+}
+
+function gameAudio(filters, c, i, input) {
+  const prefix = `[${input}:a:0]aresample=48000,aformat=channel_layouts=stereo,apad,atrim=end_sample=${c.sourceFrames * 800},asetpts=N/SR/TB,highpass=f=75,`
+  const finish = `afade=t=in:d=0.008,afade=t=out:st=${Math.max(0, c.frames / 60 - 0.015)}:d=0.015[a${i}]`
+  if (c.segments.every((s) => s.speed === 1)) return filters.push(prefix + finish)
+  const labels = c.segments.map((_, j) => `[part${i}_${j}]`).join('')
+  filters.push(prefix + 'asplit=' + c.segments.length + labels)
+  const parts = c.segments.map((s, j) => {
+    const output = `[audio${i}_${j}]`
+    const tempo =
+      s.frames === s.to - s.from
+        ? ''
+        : `asetrate=${Math.round((48000 * (s.to - s.from)) / s.frames)},aresample=48000,`
+    filters.push(
+      `[part${i}_${j}]atrim=start_sample=${s.from * 800}:end_sample=${s.to * 800},asetpts=N/SR/TB,${tempo}apad,atrim=end_sample=${s.frames * 800},asetpts=N/SR/TB${output}`,
+    )
+    return output
+  })
+  filters.push(parts.join('') + 'concat=n=' + parts.length + ':v=0:a=1,' + finish)
+}
+
+const size =
+  'scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p'
+const clock = 'settb=1/60,setpts=N'
+
+function splice(filters, plan) {
+  let video = '[v0]',
+    audio = '[a0]'
+  for (let i = 1; i < plan.clips.length; i++) {
+    const c = plan.clips[i]
+    const d = c.dissolve
+    const joinV = d
+      ? `xfade=transition=fade:duration=${d / 60}:offset=${c.at / 60}`
+      : 'concat=n=2:v=1:a=0'
+    const joinA = d ? `acrossfade=ns=${d * 800}` : 'concat=n=2:v=0:a=1'
+    filters.push(video + `[v${i}]${joinV},fps=60,${clock}[vid${i}]`)
+    filters.push(audio + `[a${i}]${joinA},asetpts=N/SR/TB[snd${i}]`)
+    video = `[vid${i}]`
+    audio = `[snd${i}]`
+  }
+  filters.push(video + 'format=yuv420p[video]', audio + 'anull[game]')
+}
+
+export function render(dir, source, music, custom) {
+  const target = join(dir, 'highlights.mp4')
+  if (existsSync(target)) throw Error('Move the previous highlights.mp4 before rendering again.')
+  const sources = new Map(source.clips.map((c) => [c.id, inputs(dir, c)]))
+  const plan = conform(source, custom, ({ id, at }) => {
+    const recording = sources.get(id)
+    return recording.fps >= 119.88
+      ? inspectSlow(recording.paths[0], at / 60)
+      : { ok: false, reason: 'low-fps' }
+  })
+  let alignment
+  if (music) {
+    if (music.drop !== undefined) alignment = { drop: music.drop, method: 'manual' }
+    else {
+      try {
+        alignment = alignMusic(music.path, plan)
+      } catch (e) {
+        console.warn(e.message, 'Rendering with game sound only.')
+        alignment = { method: 'game-only', reason: e.message }
+        music = undefined
+      }
+    }
+  }
   const args = ['-v', 'error', '-nostdin', '-n', '-filter_complex_threads', '4']
   const filters = []
   let index = 0
-  const pairs = []
   for (const [i, c] of plan.clips.entries()) {
-    const { paths, blend } = inputs(dir, c)
+    const { paths, fps } = sources.get(c.id)
     const v = index
     for (const path of paths) {
       args.push('-threads', '2', '-i', path)
       index++
     }
-    const mix = blend ? "tmix=frames=5:weights='1 2 4 2 1'," : ''
-    // Round every clip to the same number of video frames and 800-sample audio blocks.
+    const mix =
+      fps >= 295
+        ? c.segments.some((s) => s.speed < 1)
+          ? 'tmix=frames=2,'
+          : "tmix=frames=5:weights='1 2 4 2 1',"
+        : ''
+    const intro = join(dir, 'angles', c.id + '.mp4')
+    const useCamera =
+      !!c.camera &&
+      existsSync(intro) &&
+      c.segments.every((s) => s.speed === 1 || s.from >= c.camera.frames)
+    c.cameraUsed = useCamera
+    const detail = focusFilter(c.focus) + (c.replay ? replayLabel() : '')
+    const label = useCamera ? '[base]' : `[v${i}]`
     filters.push(
-      '[' +
-        v +
-        ':v:0]setpts=PTS-STARTPTS,' +
-        mix +
-        'fps=60,scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop_duration=0.1,trim=end_frame=' +
-        c.frames +
-        ',setpts=N/(60*TB)[v' +
-        i +
-        ']',
+      `[${v}:v:0]setpts=PTS-STARTPTS,${mix}${retime(c)}fps=60,${size},tpad=stop_mode=clone:stop_duration=0.4,trim=end_frame=${c.frames},${clock}${detail}${label}`,
     )
-    filters.push(
-      '[' +
-        (index - 1) +
-        ':a:0]aresample=48000,aformat=channel_layouts=stereo,apad,atrim=end_sample=' +
-        c.frames * 800 +
-        ',asetpts=N/SR/TB,highpass=f=75,afade=t=in:d=0.008,afade=t=out:st=' +
-        Math.max(0, c.frames / 60 - 0.015) +
-        ':d=0.015[a' +
-        i +
-        ']',
-    )
-    pairs.push('[v' + i + '][a' + i + ']')
+    gameAudio(filters, c, i, v + paths.length - 1)
+    if (useCamera) {
+      const angle = probe(intro).streams.find((s) => s.codec_type === 'video')
+      if (!(Number(angle?.duration) * 60 >= c.camera.frames - 0.01))
+        throw Error('Short or invalid camera take: ' + intro)
+      args.push('-threads', '2', '-i', intro)
+      filters.push(
+        `[${index++}:v:0]setpts=PTS-STARTPTS,fps=60,${size},trim=end_frame=${c.camera.frames},${clock}[angle]`,
+      )
+      filters.push(
+        `[base][angle]overlay=eof_action=pass:repeatlast=0:enable='lt(n,${c.camera.frames})',${clock}[v${i}]`,
+      )
+    }
   }
-  filters.push(pairs.join('') + 'concat=n=' + pairs.length + ':v=1:a=1[video][game]')
+  splice(filters, plan)
   let bus = '[game]'
   if (music) {
-    const offset = Math.round(music.drop * 48000) - plan.dropFrame * 800
+    const offset = Math.round(alignment.drop * 48000) - plan.dropFrame * 800
     if (Number(probe(music.path).format.duration) * 48000 < plan.frames * 800 + offset)
       throw Error('BGM too short after drop alignment')
     args.push('-i', music.path)
@@ -97,16 +183,18 @@ export function render(dir, plan, music) {
     bus = '[mixed]'
   }
   const subtitles = []
-  if (plan.mode === 'reverse') {
+  if (plan.clips.some((c) => c.replay)) {
     const stamp = (frame) =>
       new Date(Math.round((frame * 1000) / 60)).toISOString().slice(11, 23).replace('.', ',')
-    const cues = plan.clips.map((c, i) =>
-      [
-        i + 1,
-        stamp(c.at) + ' --> ' + stamp(c.at + c.frames),
-        c.replay ? '回放 · 对手视角 / REPLAY' : '第一视角 / POV',
-      ].join('\n'),
-    )
+    const cues = plan.clips
+      .filter((c, i) => c.replay || plan.clips[i + 1]?.replay)
+      .map((c, i) =>
+        [
+          i + 1,
+          stamp(c.at) + ' --> ' + stamp(c.at + c.frames),
+          c.replay ? '回放 · 对手视角 / REPLAY' : '第一视角 / POV',
+        ].join('\n'),
+      )
     const file = join(dir, 'perspective.srt')
     writeFileSync(file, cues.join('\n\n') + '\n')
     args.push('-i', file)
@@ -120,7 +208,7 @@ export function render(dir, plan, music) {
     )
   }
   filters.push(bus + 'alimiter=limit=0.8:level=0:latency=1[audio]')
-  const target = join(dir, 'highlights.mp4')
+
   const graph = join(dir, 'filters.txt')
   writeFileSync(graph, filters.join(';\n'))
   execFileSync(
@@ -169,6 +257,23 @@ export function render(dir, plan, music) {
       target,
     ],
     { stdio: 'inherit' },
+  )
+  const { fps = 60, frames, dropFrame, clips, assessment, applied } = plan
+  writeFileSync(
+    join(dir, 'timeline.json'),
+    JSON.stringify(
+      {
+        fps,
+        frames,
+        dropFrame,
+        clips,
+        assessment,
+        applied,
+        music: alignment ?? { method: 'game-only' },
+      },
+      null,
+      2,
+    ) + '\n',
   )
   const info = probe(target)
   const v = info.streams.find((s) => s.codec_type === 'video')

@@ -48,6 +48,22 @@ test(
     const subs = execFileSync('ffmpeg', ['-v', 'error', '-i', out, '-map', '0:s:0', '-f', 'srt', '-'], {
       encoding: 'utf8',
     })
+    const label = execFileSync('ffmpeg', [
+      '-v',
+      'error',
+      '-i',
+      out,
+      '-vf',
+      'crop=140:40:54:364,format=gray',
+      '-f',
+      'rawvideo',
+      'pipe:1',
+    ])
+    assert.ok(!label.subarray(0, 45 * 140 * 40).some((x) => x > 200))
+    assert.ok(
+      label.subarray(45 * 140 * 40).some((x) => x > 200),
+      'permanent replay label survives subtitle stripping',
+    )
     assert.match(subs, /00:00:00,750 --> .*\n回放/)
   },
 )
