@@ -1,0 +1,16 @@
+[
+  {
+    "title": "单回合合守 · 仅作节奏试算",
+    "start": 0, "duration": 53, "tail": 96,
+    "groups": [
+      { "role": "实速进场后逐人亮相", "events": [{"frame":504},{"frame":573},{"frame":618}] },
+      { "role": "对手推进与入口反打", "events": [{"frame":662},{"frame":842}] },
+      { "role": "整段实速交火", "handle": [-12,12], "events": [
+        {"frame":1067,"cue":17.78},{"frame":1087},{"frame":1139},{"frame":1189},{"frame":1222}
+      ] },
+      { "role": "同一组动作的连续回放", "events": [
+        {"frame":1405},{"frame":1448},{"frame":1538},{"frame":1628},{"frame":1698,"cue":28.30}
+      ] }
+    ]
+  }
+]

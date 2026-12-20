@@ -150,7 +150,8 @@ export function alignMusic(path, plan) {
       .flatMap((c) => [...(c.impacts ?? []), ...(c.outcomeFrame == null ? [] : [c.outcomeFrame])]),
   )
   secondary.delete(dropFrame)
-  const low = usesPhraseTiming(plan) ? analyze(path,true) : undefined
+  // A drum return can anchor any real-time burst, even without a creator profile.
+  const low = plan.fragmovie || usesPhraseTiming(plan) ? analyze(path,true) : undefined
   const kicks = low && transients(low)
   let best
   let top = -Infinity

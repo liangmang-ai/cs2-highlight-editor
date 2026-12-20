@@ -2,7 +2,7 @@
 
 把本地 CS2 Demo 剪成保留游戏原声的 1080p60 Fragmovie。给出玩家名或 SteamID，可以自动筛选精彩片段，也可以只剪指定回合。已有录屏可直接复剪。
 
-第一视角展示枪法，外景交代站位和交火结果。连续转火保持实速，配乐和切镜根据实际动作安排。录制继承玩家的显示设置，4:3 画面等比放入 16:9 成片。
+第一视角展示枪法，外景交代站位和交火结果。跑位和连续转火保持实速，配乐和切镜根据实际动作安排。录制继承玩家的显示设置，4:3 画面等比放入 16:9 成片。合成时输出带封面的 `highlights.mp4` 和独立的 `cover.jpg`。
 
 ## 安装与快速开始
 
@@ -20,6 +20,7 @@ node scripts/highlights.mjs match.dem --player "玩家名" --seconds 30 --out ta
 
 | 这次 Demo 里有什么 | 程序会怎么剪 |
 | --- | --- |
+| 多位队友短时间连续击杀 | 用 [team.mjs](references/run.md#同队视角切换) 单独生成视角切换计划，按统一时钟人工复剪，过近的命中提示补拍 |
 | 近距离连续转火、HE 接步枪 | 留整段实速 POV，保留第一发与投掷 |
 | 关键闪助、投闪后自己拉出、火雷联动 | 交代投掷到结果。零杀闪助可在爆点前从主角切到队友视角，标 TEAM POV |
 | 队友倒下后快速补枪 | 保留队友倒下。兼有快速定位时，打完后只回放最后一次对枪 |
@@ -39,6 +40,9 @@ node scripts/highlights.mjs match.dem --player "玩家名" --seconds 30 --out ta
 ## 按需使用
 
 - **指定回合**　向初次规划命令追加 `--round 8`。已知地图、武器和击杀数时，可用 `--expect` 进一步校验。指定玩家或回合不会启用创作者风格。
+- **多人守点**　[单回合分镜](references/fragmovie.md#单回合分镜)示范用实速侧俯、队员特写、入口反打和一镜慢回放讲清双方路线。运行 `node scripts/phrase-fit.mjs references/round-phrase.json` 复算 29.9 秒示例，实际时长按当局动作和乐句安排。
+- **音乐收尾**　自动分析停顿后的鼓点，按最后一次命中或结果留出渐弱。若下一句人声来得太早，试听后可在工作目录提供 [music-ending.json](references/fragmovie.md#音乐收尾)，让最后一拍轻轻回响。
+- **视频封面**　合成前可放入 `poster.png` 或 `poster.jpg`，缺省从实片选帧。已有 MP4 可用 `node scripts/cover.mjs cut.mp4 covered poster.png` [单独加封面](references/finishing.md#封面制作)，无需重编码音视频。
 - **配乐与机位**　用[乐句试配和固定机位](references/fragmovie.md)核对音乐起点和镜头时长。运行 `node scripts/phrase-fit.mjs references/phrase-example.json` 可试算一组示例，无需启动游戏。
 - **风格参考**　需要按特定作者或作品剪辑时，查看[创作者资料和使用方式](references/creators/README.md)。作者资料与实录案例独立存放，常规剪辑无需加载。
 - **安装包**　运行 `node scripts/bundle.mjs`，将 `dist/cs2-highlight-editor` 放入技能目录后在其中运行 `npm ci`。包内只有一个入口，原始 Demo、参考视频和音乐留在本地素材库。

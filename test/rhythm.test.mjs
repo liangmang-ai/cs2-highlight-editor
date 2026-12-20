@@ -96,6 +96,7 @@ test('find a returning kick in actual PCM, leaving ordinary cuts unchanged',ffmp
   assert.ok(Math.abs(a.drop-3.6)<.02)
   assert.equal(a.section.localPeriodMs,400)
   assert.deepEqual(a.section.anchors,[120,144,168])
+  assert.deepEqual(alignMusic(file,{...p,fragmovie:true}).section,a.section)
   assert.equal(alignMusic(file,p).section,undefined)
 })
 
@@ -115,6 +116,8 @@ test('FFmpeg switches to POV at the trimmed frame without shifting duration or i
   render(dir,p)
   const report=JSON.parse(readFileSync(join(dir,'timeline.json')))
   assert.equal(report.frames,120)
+  assert.equal(report.cover.source,'frame')
+  assert.equal(report.music.ending.mode,'fade')
   assert.deepEqual(report.clips[0].impacts,[96])
   assert.deepEqual(report.viewCuts,[{id,frame:48,kind:'pov',trim:2}])
   const y=execFileSync('ffmpeg',['-v','error','-i',join(dir,'highlights.mp4'),'-vf',

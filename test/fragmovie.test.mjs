@@ -46,7 +46,7 @@ test('accepted line adds 72 frames. The score follows the new timeline exactly',
   assert.equal(p.clips[0].line,undefined)
 })
 
-test('cinematic holds use the spare duration without moving action across cuts',async t=>{
+test('a spare budget never slows the approach or shifts the shots, only the closing hold',async t=>{
   const {storyboard}=await import('../scripts/world.mjs')
   const dir=mkdtempSync(join(tmpdir(),'cs2-camera-'))
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
@@ -56,16 +56,16 @@ test('cinematic holds use the spare duration without moving action across cuts',
   ]
   const p={frames:300,dropFrame:100,limitFrames:500,clips}
   const shots=storyboard(p)
-  assert.deepEqual(shots.map(s=>s.factor),[3,4])
+  assert.deepEqual(shots.map(s=>s.factor),[1,4])
   const world=join(dir,'world')
   mkdirSync(world)
   writeFileSync(join(world,'shots.json'),JSON.stringify(shots))
   writeFileSync(join(world,'approved.json'),JSON.stringify(shots.map(s=>s.id)))
   const {plan,edit}=finish(dir,p)
   const result=editTimeline(plan,edit)
-  assert.equal(result.frames,500)
-  assert.equal(result.dropFrame,180)
-  assert.deepEqual(result.clips[1].impacts,[305,320])
-  assert.equal(result.clips[1].at+result.clips[1].external.from,340)
+  assert.equal(result.frames,420)
+  assert.equal(result.dropFrame,100)
+  assert.deepEqual(result.clips[1].impacts,[225,240])
+  assert.equal(result.clips[1].at+result.clips[1].external.from,260)
   assert.deepEqual(storyboard({...p,limitFrames:300}).map(s=>s.factor),[1,1])
 })

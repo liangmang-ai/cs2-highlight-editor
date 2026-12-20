@@ -47,13 +47,14 @@ export function storyboard(plan) {
     budget -= 72
     break
   }
-  // Spend time only on the approach and release, never stretch a transfer.
+  // Unused time is not a reason to slow the opening run. Hold a portrait
+  // only after reviewing the actual take, not on every walk to a site.
   function speed(frames, maximum) {
     const factor = Math.min(maximum, 1 + Math.floor(Math.max(0,budget)/frames))
     budget -= (factor-1)*frames
     return factor
   }
-  if (intro) shots[0].factor = speed(intro.camera.frames,study ? 1 : 3)
+  if (intro) shots[0].factor = 1
   function insert(c,from,frames,maximum,pose) {
     if (!c || frames<24 || shots.some(s=>s.id===c.id)) return
     const start=c.start+Math.round(from*64/60)
@@ -109,6 +110,24 @@ export function storyboard(plan) {
   return shots
 }
 
+// Team centre at chest height, from the first and last frames of a short run.
+// Aim at the midpoint and travel half the distance, leaving space ahead.
+function sideRail(spec) {
+  const { from, to, side, distance, pitch = 45, fov = 75 } = spec
+  if (Object.keys(spec).some(k => !['from','to','side','distance','pitch','fov'].includes(k)) ||
+      ![from,to].every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite)) ||
+      !['left','right'].includes(side) || !Number.isFinite(distance) || distance < 8 ||
+      !Number.isFinite(fov) || !Number.isFinite(pitch) || pitch <= 0 || pitch >= 90) throw Error('Invalid side rail')
+  const [dx,dy] = [to[0]-from[0], to[1]-from[1]]
+  const length = Math.hypot(dx,dy)
+  if (length < 1) throw Error('Use a fixed rail for a stationary group')
+  const [x,y,z] = from.map((v,i) => (v+to[i])/2)
+  const offset = (side === 'left' ? distance : -distance) / length
+  const height = z + distance * Math.tan(pitch * Math.PI / 180)
+  const camera = t => [x-dy*offset+dx*t, y+dx*offset+dy*t, height]
+  return [...camera(-.25), ...camera(.25), x,y,z].map(n=>Math.round(n*100)/100).concat(fov,fov)
+}
+
 // Only substitute a camera path on a previously planned orbit. Timing, source,
 // owner and all protected actions remain governed by the original storyboard.
 export function applyRails(shots, rails) {
@@ -119,7 +138,8 @@ export function applyRails(shots, rails) {
   }
   return shots.map(shot => {
     if (!Object.hasOwn(rails, shot.id)) return shot
-    const row = rails[shot.id]
+    const spec = rails[shot.id]
+    const row = spec && typeof spec === 'object' && !Array.isArray(spec) ? sideRail(spec) : spec
     const fail = () => { throw Error('Invalid rail for '+shot.id) }
     if (!Array.isArray(row) || row.length !== 11 ||
         !row.every(x => Number.isFinite(x) && Math.abs(x) < 1e7 && !String(x).includes('e'))) fail()

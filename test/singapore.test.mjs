@@ -90,4 +90,7 @@ test('pistol run reserves music space from the first close hit through the last'
     {id:'p1_1',at:0,start:1000,end:1256,frames:240,treatment:'pistol',impacts:[55,150,178,203]}]}
   assert.deepEqual(conform(p).clips[0].space,{from:142,to:203,gain:.55,reason:'pistol-run'})
   assert.equal(conform({...p,creator:undefined}).clips[0].space,undefined)
+  const film={...p,fragmovie:true,creator:undefined}
+  assert.deepEqual(conform(film).clips[0].space,{from:142,to:203,gain:.72,reason:'pistol-run'})
+  assert.equal(conform({...film,clips:[{...p.clips[0], replay:true}]}).clips[0].space,undefined)
 })

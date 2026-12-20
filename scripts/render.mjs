@@ -3,15 +3,16 @@ import { cameraTrim, cutReport } from './rhythm.mjs'
 import { approveReverse } from './creator.mjs'
 import { reviewPage } from './review.mjs'
 import { score } from './score.mjs'
+import { cover } from './cover.mjs'
 import { finish, tracer } from './finish.mjs'
-import { musicEnvelope } from './dynamics.mjs'
+import { musicEnvelope, musicEnding } from './dynamics.mjs'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { focusFilter, replayLabel } from './detail.mjs'
 import { conform } from './director.mjs'
 import { alignMusic } from './music.mjs'
 import { inspectShot } from './vision.mjs'
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 
 function probe(path) {
   return JSON.parse(
@@ -124,6 +125,9 @@ function splice(filters, plan) {
 export function render(dir, source, music, custom) {
   const target = join(dir, 'highlights.mp4')
   if (existsSync(target)) throw Error('Move the previous highlights.mp4 before rendering again.')
+  const body = source.fragmovie ? join(dir,'highlights-body.mp4') : target
+  if (source.fragmovie && (existsSync(body) || existsSync(join(dir,'cover.jpg'))))
+    throw Error('Use a fresh working copy for the movie and cover.')
   if (source.clips.at(-1)?.optionalReverse) {
     const file = join(dir, 'approved-reverse.json')
     source = approveReverse(source, existsSync(file) ? JSON.parse(readFileSync(file,'utf8')).id : null)
@@ -151,6 +155,9 @@ export function render(dir, source, music, custom) {
       }
     }
   }
+  const endingPath = join(dir,'music-ending.json')
+  const cue = existsSync(endingPath) ? JSON.parse(readFileSync(endingPath,'utf8').replace(/^\uFEFF/,'')) : undefined
+  if (cue !== undefined && !music) throw Error('A reviewed music ending needs its matching --bgm and alignment.')
   if(!music && source.fragmovie) {
     music=score(dir,plan)
     alignment=music.alignment
@@ -208,7 +215,7 @@ export function render(dir, source, music, custom) {
       )
     }
     if (useCamera) {
-      if (usesPhraseTiming(plan)) c.cameraTrim = cameraTrim(c,alignment)
+      if (alignment?.section || usesPhraseTiming(plan)) c.cameraTrim = cameraTrim(c,alignment)
       const angle = probe(intro).streams.find((s) => s.codec_type === 'video')
       const from=c.line?.from??c.external?.from??0, length=c.line?.frames??c.external?.frames??c.camera.frames
       const factor=c.line?4:c.external?.factor??1
@@ -252,6 +259,8 @@ export function render(dir, source, music, custom) {
   let bus = '[game]'
   if (music) {
     const offset = Math.round(alignment.drop * 48000) - plan.dropFrame * 800
+    const ending = musicEnding(plan, cue)
+    alignment.ending = ending.info
     if (Math.round(Number(probe(music.path).format.duration) * 48000) < plan.frames * 800 + offset)
       throw Error('BGM too short after drop alignment')
     args.push('-i', music.path)
@@ -264,9 +273,7 @@ export function render(dir, source, music, custom) {
         Math.max(0, -offset) +
         'S:all=1,' +
         musicEnvelope(plan.clips) +
-        ',afade=t=out:st=' +
-        Math.max(0, plan.frames / 60 - 0.4) +
-        ':d=0.4[bgm]',
+        ',' + ending.filter + '[bgm]',
       '[game]asplit=2[dry][key]',
       '[bgm][key]sidechaincompress=threshold=0.06:ratio=2.4:attack=8:release=140[duck]',
       '[dry][duck]amix=inputs=2:duration=first:normalize=0[mixed]',
@@ -345,10 +352,16 @@ export function render(dir, source, music, custom) {
       '48000',
       '-movflags',
       '+faststart',
-      target,
+      body,
     ],
     { stdio: 'inherit', ...(plan.titles ? {cwd: dir} : {}) },
   )
+  let artwork
+  if (body !== target) {
+    const poster = ['poster.png','poster.jpg'].map(file=>join(dir,file)).find(p=>existsSync(p))
+    artwork = cover(body,dir,poster,plan)
+    unlinkSync(body)
+  }
   const { fps = 60, frames, dropFrame, clips, assessment, applied } = plan
   writeFileSync(
     join(dir, 'timeline.json'),
@@ -366,8 +379,9 @@ export function render(dir, source, music, custom) {
         },
         reviews: plan.reviews,
         applied,
+        cover: artwork,
         music: alignment ?? { method: 'game-only' },
-        ...(usesPhraseTiming(plan) && { viewCuts:cutReport(plan,alignment) }),
+        ...((plan.fragmovie || usesPhraseTiming(plan)) && { viewCuts:cutReport(plan,alignment) }),
       },
       null,
       2,
@@ -375,7 +389,7 @@ export function render(dir, source, music, custom) {
   )
   if (plan.reviews.length) writeFileSync(join(dir, 'vision.html'), reviewPage(plan.reviews))
   const info = probe(target)
-  const v = info.streams.find((s) => s.codec_type === 'video')
+  const v = info.streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic)
   const a = info.streams.find((s) => s.codec_type === 'audio')
   if (
     Number(v.nb_frames) !== plan.frames ||
@@ -392,6 +406,8 @@ export function render(dir, source, music, custom) {
     '-n',
     '-i',
     target,
+    '-map',
+    '0:V:0',
     '-vf',
     'fps=1,scale=320:180,tile=5x6',
     '-q:v',
