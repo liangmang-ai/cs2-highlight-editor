@@ -1,3 +1,4 @@
+import { creatorProfile } from './profiles.mjs'
 import { cameraCue } from './angles.mjs'
 // Resolve a requested round before ranking, opening a game or creating any files.
 export function focusRound(plays, sources, args) {
@@ -24,9 +25,9 @@ export function focusRound(plays, sources, args) {
 }
 
 export function creatorCues(name, selected) {
-  if (!['战斗的闪光', '3706935534684514'].includes(name)) throw Error('Unknown creator profile.')
+  const { uid } = creatorProfile(name)
   return {
-    uid: '3706935534684514', profile: 'references/creators/3706935534684514/profile.md',
+    uid, profile: 'references/creators/' + uid + '/profile.md',
     status: 'planned',
     rounds: selected.map(({ source, round, hits }) => {
       const groups = []

@@ -1,9 +1,10 @@
+import { creatorProfiles, creatorProfile, usesPhraseTiming } from '../scripts/profiles.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { reference, candidates, loudWindows } from '../scripts/creator-study.mjs'
 import { focusRound, creatorCues } from '../scripts/creator.mjs'
 
-const uid = '3706935534684514'
+const { uid, name } = creatorProfiles().find(p => p.editing === 'phrase')
 const meta = { id: 'BV14hjd67EBJ', uploader_id: uid, title: '例', view_count: 100001, duration: 10, http_headers: {cookie:'private'} }
 test('creator study enforces exact metadata, excludes boundaries and drops headers', () => {
   assert.equal(reference(meta, uid).views, 100001)
@@ -15,9 +16,9 @@ test('nearby visual changes merge and silence creates no peaks', () => {
   assert.deepEqual(candidates([0,40,240,240,240,240,0],1), [{second:0.25, change:200},{second:0.75,change:240}])
   assert.deepEqual(loudWindows(Buffer.alloc(1600)), [])
 })
-const single = [{map:'de_inferno',players:[{name:'XANTARES'}]}]
+const single = [{map:'de_inferno',players:[{name:'Opponent'}]}]
 const plays = [{round:1,hits:[],score:100}, {round:13,hits:[100,130,201,500].map(tick=>({tick,fire:tick-3,headshot:true,weapon:'usp_silencer'}))}]
-const args = {round:'13', expect:'de_inferno:USP-S:4:4:XANTARES'}
+const args = {round:'13', expect:'de_inferno:USP-S:4:4:Opponent'}
 test('round lock preempts the higher scoring round and leaves ordinary ranking alone', () => {
   assert.deepEqual(focusRound(plays,single,args), [plays[1]])
   assert.equal(focusRound(plays,single,{}), plays)
@@ -28,8 +29,18 @@ test('round lock fails closed on missing or ambiguous round, weapon, map, count 
   for (const round of [undefined,'12','0','3.5']) assert.throws(()=>focusRound(plays,single,{...args,round}))
   assert.throws(()=>focusRound(plays,[...single,...single],args))
 })
+test('only an explicit catalog selection activates creator timing, including previously saved plans', () => {
+  const plain = { selected: plays, player: name, round: 13 }
+  assert.equal(usesPhraseTiming(plain), false)
+  assert.equal(usesPhraseTiming({...plain, creator: { uid: 'unregistered' }}), false)
+  assert.equal(usesPhraseTiming({...plain, creator: { uid }}), true)
+  assert.equal(creatorProfile(uid), creatorProfile(name))
+  assert.deepEqual(creatorCues(name, plays), creatorCues(uid, plays))
+  assert.throws(() => creatorProfile('../profile'), /Unknown creator/)
+  assert.throws(() => creatorProfile(''), /Unknown creator/)
+})
 test('creator cues keep bursts together and handle objectives', () => {
-  const r=creatorCues('战斗的闪光',plays)
+  const r=creatorCues(name,plays)
   assert.deepEqual(r.rounds[1].groups.map(x=>x.length),[3,1])
   assert.equal(r.rounds[1].cues.at(-1).replayCandidate,500)
   assert.equal(r.rounds[0].groups.length,0)

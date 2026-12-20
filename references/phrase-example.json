@@ -1,0 +1,13 @@
+[
+  {
+    "title": "试配 A",
+    "start": 10,
+    "duration": 45,
+    "tail": 120,
+    "groups": [
+      { "role": "进场", "handle": [15, 40], "events": [{ "frame": 60, "cue": 11.5 }] },
+      { "role": "连续转火", "handle": [0, 36], "events": [{ "frame": 240, "cue": 15 }, { "frame": 265, "cue": 15.42 }] },
+      { "role": "最后一次交火", "handle": [0, 15], "events": [{ "frame": 525, "cue": 20 }] }
+    ]
+  }
+]

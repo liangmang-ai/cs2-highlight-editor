@@ -1,14 +1,15 @@
+import { usesPhraseTiming } from './profiles.mjs'
 // Local listening pass before recording. No game, URLs, video or demo parser.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { approveReverse } from './creator.mjs'
 import { conform } from './director.mjs'
-import { flashProfile, previewRhythm } from './rhythm.mjs'
+import { previewRhythm } from './rhythm.mjs'
 import { score } from './score.mjs'
 
 export function audition(source, dir) {
-  if (!flashProfile(source) || !Number.isSafeInteger(source.frames) || source.frames<1 ||
+  if (!usesPhraseTiming(source) || !Number.isSafeInteger(source.frames) || source.frames<1 ||
       source.frames>60*180 || !source.clips?.length)
     throw Error('Use a 60 fps creator plan of up to three minutes.')
   const plan = conform(approveReverse(source, null))

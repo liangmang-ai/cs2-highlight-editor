@@ -1,4 +1,5 @@
-import { composition, flashProfile } from './rhythm.mjs'
+import { usesPhraseTiming } from './profiles.mjs'
+import { composition } from './rhythm.mjs'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -10,7 +11,7 @@ export function score(dir, plan) {
   const flight = plan.clips.find(c=>c.line)
   const silence = flight && flight.at + flight.line.from
   const strike = flight?.impacts[0]
-  const study=flashProfile(plan)
+  const study=usesPhraseTiming(plan)
   const timing=study ? composition(plan) : null
   const rate=48000, length=frames*800, beat=timing?.pulseFrames ?? 36, tau=Math.PI*2
   const pcm=new Float32Array(length*2)

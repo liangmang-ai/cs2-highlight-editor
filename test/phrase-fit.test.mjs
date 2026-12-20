@@ -5,7 +5,21 @@ import { fitPhrase } from '../scripts/phrase-fit.mjs'
 import { applyRails } from '../scripts/world.mjs'
 import { configs } from '../scripts/record.mjs'
 
-const [sheet] = JSON.parse(readFileSync(new URL('../references/creators/3706935534684514/phrase.json', import.meta.url)))
+const [example] = JSON.parse(readFileSync(new URL('../references/phrase-example.json', import.meta.url)))
+test('standalone phrase example needs no creator, match metadata or demo', () => {
+  const fit = fitPhrase(example)
+  assert.deepEqual(fit.edits.map(e => e.change), [30,30,15])
+  assert.equal(fit.frames, 720)
+  assert.equal(fit.withinTwoFrames, 4)
+  const hits = fit.edits[1].hits
+  assert.equal(hits[1].output - hits[0].output, 25)
+})
+// Regression fixture for the previously delivered 60 fps cut.
+const sheet = { start:43.5, duration:223.52, tail:270, groups:[
+  {handle:[95,125], events:[{frame:150, cue:48}]},
+  {handle:[45,110], events:[{frame:774, cue:60},{frame:799, cue:60.42}]},
+  {handle:[0,63], events:[{frame:1431, cue:72}]}
+] }
 test('the R10 phrase preserves both hits and places the last one on the return', () => {
   const fit = fitPhrase(sheet)
   assert.deepEqual(fit.edits.map(x => x.change), [120,96,63])

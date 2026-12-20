@@ -23,17 +23,31 @@ node scripts/highlights.mjs a.dem b.dem --player "玩家名" --seconds 45 --out 
 - `plan.json` 记录源时钟，`ranked` 是候选，`selected` 是入选顺序，`sources` 含本机路径。`clips[].source` 从 0 起，`start/end` 是 64 tick 左闭右开源区间，`at/frames/impacts` 是精修前 60 fps 帧号。`treatment/reason` 解释每一镜，`auto` 为拟用的剪法，`details` 列出录制后待检查的候选。`slowCandidate` 仅为预算允许时的首选，可能落选。分享前去掉非必要的本机路径和玩家标识。
 - `timeline.json` 记录渲染后实际时钟，`at/frames/impacts/dropFrame` 已重新计算。两视角重复同一次命中，统计时排除 `replay`。看 `reviews[].action` 和 `vision.html` 复核构图，`assessment.ok` 标记是否真的慢放，`cameraUsed` 标明是否接入已审的外景，`music` 记录配乐对齐结果。详见[精修规则](finishing.md)。
 
+## 指定回合
+
+针对一份 Demo，给初次规划命令追加 `--round` 和从 1 起算的回合号。已知更多条件时可追加 `--expect 地图:武器:击杀数:爆头数[:阵容玩家名]`。阵容校验只确认玩家在场，不能替代比赛与队伍核对。不会自动选择某个作者的剪法。例子假定目标是第 8 回合的两次步枪击杀，其中一次爆头。
+
+```sh
+node scripts/highlights.mjs match.dem --player "玩家名" --round 8 --expect de_mirage:ak47:2:1 --out plan-round
+```
+
+首先检查 plan.json 的来源和命中。指定条件不符合或无法唯一定位时，核对原件与条件，不能换成其它回合。正式录制时使用相同的选片条件和新目录。已生成的计划在补录或合成时直接读取，不重复传入选片参数。
+
+## 本机工具路径
+
+Windows 离线录制前，优先使用用户指定的路径。若存在 `%LOCALAPPDATA%\cs2-highlight-editor\paths.json`，可读取其中的 `steam`、`cs2` 和 `hlae` 作为路径提示，先核实文件及 Steam 登录状态，再把后两项分别传给 `--cs2` 和 `--hlae`。此文件可选且仅留在本机。命令行不会自动读取它。规划和合成均无需提供游戏路径。
+
 ## 跨版本短试录
 
 先只传原件与选手、回合和阵容生成 plan.json。指定回合录制遇到版本差异时，程序会保留计划并以状态码 2 退出，不启动游戏。版本号不相同表示尚待验证。同一客户端明确拒绝的文件停在计划阶段。每次启动都要遵守显示保护。只在用户允许且有理由认为该原件可回放时，才做一次短试录。不要自动下载历史客户端或改动 Steam 分支。
 
 ```powershell
-node scripts/highlights.mjs --trial "plan-r10" --cs2 "$cs2" --hlae "$hlae" --out "trial-r10"
+node scripts/highlights.mjs --trial "plan-round" --cs2 "$cs2" --hlae "$hlae" --out "trial-round"
 ```
 
 只接受单份 Demo 的单回合。优先选一组相邻击杀，录制窗口最多 177 tick。该时长是源区间，实际启动、跳转和写盘需要更长时间。若版本不支持，调度可能无法执行，需检查客户端状态。只在退出后核对并恢复显示配置。
 
-检查 trial-r10/p1_1/take0000 的视角、击杀顺序、原声、实际清晰度和显示快照。全部吻合后由审片者把 trial.json 中 reviewed 改为 true。使用同一份素材、相同回合参数及新输出目录，给正式录制命令增加 `--verified-trial "trial-r10"`。补录 --world 时也传相同参数。验证绑定原件路径、大小、修改时间、地图、副本版本和客户端版本，并复核试录视频与声音的长度记录。不能把另一张图的成功记录当成放行凭证。
+检查 trial-round/p1_1/take0000 的视角、击杀顺序、原声、实际清晰度和显示快照。全部吻合后由审片者把 trial.json 中 reviewed 改为 true。使用同一份素材、相同回合参数及新输出目录，给正式录制命令增加 `--verified-trial "trial-round"`。补录 --world 时也传相同参数。验证绑定原件路径、大小、修改时间、地图、副本版本和客户端版本，并复核试录视频与声音的长度记录。不能把另一张图的成功记录当成放行凭证。
 
 ## 从 demo 到 MP4（录制、审片、合成）
 

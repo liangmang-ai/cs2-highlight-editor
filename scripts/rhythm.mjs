@@ -1,6 +1,5 @@
 // Music follows the final edit clock. A grid line, an audible accent and
 // a change of view are different events, even when their frame numbers agree.
-export const flashProfile = plan => plan.creator?.uid === '3706935534684514'
 
 export function pulseFrames(hits, drop) {
   const cues = [...new Set(hits)].sort((a,b) => a-b)

@@ -1,4 +1,5 @@
 import { trial, reviewedTrial } from './playback.mjs'
+import { creatorProfile } from './profiles.mjs'
 import { previewRhythm } from './rhythm.mjs'
 import { focusRound, withLead, shapeCreator } from './creator.mjs'
 import { parseArgs } from 'node:util'
@@ -30,7 +31,8 @@ const { values: args, positionals } = parseArgs({
 
 const usage = `node scripts/highlights.mjs <demo.dem> [...] --list
 node scripts/highlights.mjs <demo.dem> [...] --player <SteamID64|name> [--seconds 45] [--out highlights] [--patch 14201]
-  Optional: --round 13 [--expect de_inferno:usp_silencer:4:4:XANTARES] [--creator 3706935534684514]
+  Optional: [--round <number> [--expect map:weapon:kills:headshots[:rosterName]]]
+  Style reference (optional): --creator <name|UID>
   Add --cs2 <cs2.exe> --hlae <HLAE.exe> for offline POV and world shots. Review before --render.
 node scripts/highlights.mjs --trial <locked plan folder> --cs2 <cs2.exe> --hlae <HLAE.exe> [--out trial-folder]
   After inspection, add --verified-trial <trial-folder> to the recording command for the same file and client.
@@ -136,6 +138,7 @@ async function main() {
   const dir = resolve(args.render ?? args.world ?? args.out ?? 'highlights')
   if ((args.render || args.world || args.list) && [args.round, args.expect, args.creator].some(v => v !== undefined))
     throw Error('Use --round, --expect and --creator when creating a plan only.')
+  if (args.creator !== undefined) creatorProfile(args.creator)
   if (args.round !== undefined && positionals.length !== 1) throw Error('Use one .dem with --round.')
   if (args.world) return film(dir, JSON.parse(readFileSync(join(dir,'plan.json'),'utf8')), args)
   const drop = args.drop === undefined ? undefined : Number(args.drop)

@@ -1,3 +1,4 @@
+import { creatorProfiles } from '../scripts/profiles.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -8,7 +9,7 @@ import { alignMusic, bassReturn } from '../scripts/music.mjs'
 import { cameraTrim, composition, cutReport, previewRhythm, reactionView } from '../scripts/rhythm.mjs'
 import { render } from '../scripts/render.mjs'
 
-const creator = {uid:'3706935534684514'}
+const creator = {uid:creatorProfiles().find(p => p.editing === 'phrase').uid}
 const ffmpeg = {skip:process.env.CS2_TEST_FFMPEG !== '1'}
 function temp(t) {
   const dir=mkdtempSync(join(tmpdir(),'cs2-rhythm-'))

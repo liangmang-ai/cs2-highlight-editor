@@ -1,3 +1,4 @@
+import { usesPhraseTiming } from './profiles.mjs'
 import { sceneIntent, mixSpace, markers } from './context.mjs'
 import { cameraCue } from './angles.mjs'
 import { sniper, clean } from './shots.mjs'
@@ -194,7 +195,7 @@ export function conform(plan, custom, checkSlow) {
   }
   for (const clip of result.clips) {
     const space = mixSpace(clip)
-    if (!space && plan.creator?.uid==='3706935534684514' && !clip.replay &&
+    if (!space && usesPhraseTiming(plan) && !clip.replay &&
         clip.treatment==='pistol' && clip.impacts.length>=2) {
       const hits=clip.impacts
       let i=hits.length-1

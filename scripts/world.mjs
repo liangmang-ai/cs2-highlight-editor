@@ -1,3 +1,4 @@
+import { usesPhraseTiming } from './profiles.mjs'
 import { reviewedTrial } from './playback.mjs'
 import { reactionView } from './rhythm.mjs'
 import parser from '@laihoe/demoparser2'
@@ -25,7 +26,7 @@ export function axis(events, player, tick) {
 export function storyboard(plan) {
   const shots=[]
   const clips=plan.clips.filter(c=>!c.replay && !c.handoff)
-  const study = plan.creator?.uid === '3706935534684514'
+  const study = usesPhraseTiming(plan)
   const intro=clips.find(c=>c.camera && c.camera.frames>=30)
   if (intro) shots.push({id:intro.id,kind:'orbit',source:intro.source,slot:intro.slot,
     start:intro.start,end:intro.start+Math.ceil(intro.camera.frames*64/60)+3,

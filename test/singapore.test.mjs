@@ -1,3 +1,4 @@
+import { creatorProfiles } from '../scripts/profiles.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs'
@@ -10,7 +11,7 @@ import {finish} from '../scripts/finish.mjs'
 import {conform} from '../scripts/director.mjs'
 import {trialWindow,sourceStamp,reviewedTrial} from '../scripts/playback.mjs'
 
-const player='76561198000000001', creator={uid:'3706935534684514'}
+const player='76561198000000001', creator={uid:creatorProfiles().find(p => p.editing === 'phrase').uid}
 function temp(t) {
   const path=mkdtempSync(join(tmpdir(),'cs2-clutch-'))
   t.after(()=>rmSync(path,{recursive:true,force:true}))

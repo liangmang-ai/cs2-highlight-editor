@@ -1,4 +1,4 @@
-import { flashProfile } from './rhythm.mjs'
+import { usesPhraseTiming } from './profiles.mjs'
 import { execFileSync } from 'node:child_process'
 import { resolve } from 'node:path'
 
@@ -150,7 +150,7 @@ export function alignMusic(path, plan) {
       .flatMap((c) => [...(c.impacts ?? []), ...(c.outcomeFrame == null ? [] : [c.outcomeFrame])]),
   )
   secondary.delete(dropFrame)
-  const low = flashProfile(plan) ? analyze(path,true) : undefined
+  const low = usesPhraseTiming(plan) ? analyze(path,true) : undefined
   const kicks = low && transients(low)
   let best
   let top = -Infinity

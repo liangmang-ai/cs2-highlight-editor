@@ -1,4 +1,5 @@
-import { cameraTrim, cutReport, flashProfile } from './rhythm.mjs'
+import { usesPhraseTiming } from './profiles.mjs'
+import { cameraTrim, cutReport } from './rhythm.mjs'
 import { approveReverse } from './creator.mjs'
 import { reviewPage } from './review.mjs'
 import { score } from './score.mjs'
@@ -207,7 +208,7 @@ export function render(dir, source, music, custom) {
       )
     }
     if (useCamera) {
-      if (flashProfile(plan)) c.cameraTrim = cameraTrim(c,alignment)
+      if (usesPhraseTiming(plan)) c.cameraTrim = cameraTrim(c,alignment)
       const angle = probe(intro).streams.find((s) => s.codec_type === 'video')
       const from=c.line?.from??c.external?.from??0, length=c.line?.frames??c.external?.frames??c.camera.frames
       const factor=c.line?4:c.external?.factor??1
@@ -216,7 +217,7 @@ export function render(dir, source, music, custom) {
       args.push('-threads', '2', '-i', intro)
       const crop=c.orbit?'crop=iw*0.86:ih*0.86:0:ih*0.07,':''
       const fx=c.line && tracer(dir,c)
-      const cinema=flashProfile(plan) && c.treatment==='clutch' && !c.line
+      const cinema=usesPhraseTiming(plan) && c.treatment==='clutch' && !c.line
       const angleSize=cinema ? 'scale=1920:1080:force_original_aspect_ratio=increase:force_divisible_by=2,crop=1920:1080,setsar=1,format=yuv420p' : size
       const lens = cinema ? 'vignette=PI/5,drawbox=y=0:h=76:w=iw:c=black:t=fill,drawbox=y=ih-76:h=76:w=iw:c=black:t=fill,' : plan.fragmovie ? 'vignette=PI/4.3,drawbox=y=0:h=112:w=iw:c=black:t=fill,drawbox=y=ih-112:h=112:w=iw:c=black:t=fill,' : ''
       filters.push(`[${index++}:v:0]setpts=(PTS-STARTPTS)*${factor},fps=60,${crop}${angleSize},trim=end_frame=${length},${lens}${clock}+${from}[angle]`)
@@ -366,7 +367,7 @@ export function render(dir, source, music, custom) {
         reviews: plan.reviews,
         applied,
         music: alignment ?? { method: 'game-only' },
-        ...(flashProfile(plan) && { viewCuts:cutReport(plan,alignment) }),
+        ...(usesPhraseTiming(plan) && { viewCuts:cutReport(plan,alignment) }),
       },
       null,
       2,
