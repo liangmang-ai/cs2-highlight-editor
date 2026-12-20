@@ -12,7 +12,8 @@ export function finish(dir,source,custom) {
   if (!Array.isArray(ok) || ok.some(id=>!shots.some(s=>s.id===id))) throw Error('Unknown camera approval')
   const edit=structuredClone(custom??{clips:{}})
   edit.clips??={}
-  for(const s of shots.filter(s=>ok.includes(s.id))){
+  if(new Set(shots.map(s=>s.id)).size!==shots.length) throw Error('Duplicate camera take')
+  for(const s of shots.filter(s=>ok.includes(s.id) && s.kind!=='bridge')){
     const c=plan.clips.find(c=>c.id===s.id)
     if(!c || c.source!==s.source || !/^p\d+_\d+$/.test(c.id)) throw Error('Camera plan mismatch')
     if(s.kind==='orbit' && c.camera?.frames===s.frames && c.start===s.start) c.orbit=true
@@ -32,6 +33,19 @@ export function finish(dir,source,custom) {
       if(factor>1) edit.clips[c.id]={...edit.clips[c.id],speeds:[{from,to:from+s.frames,speed:1/factor}]}
     }
     if(editTimeline(plan,edit).frames>plan.limitFrames) throw Error('Shorten the cut or omit the line take')
+  }
+  for (const s of shots.filter(s=>ok.includes(s.id) && s.kind==='bridge')) {
+    const c=plan.clips.find(c=>c.id===s.owner)
+    if (!c || c.source!==s.source || c.slot!==s.slot || c.replay || c.line || c.handoff ||
+        !/^p\d+_\d+$/.test(s.id) || plan.clips.some(x=>x.id===s.id) || s.factor!==1 ||
+        ![s.start,s.from,s.frames].every(Number.isSafeInteger) || s.from<0 || s.frames<24 ||
+        s.from+s.frames>c.frames || Math.abs((s.start-c.start)*60/64-s.from)>=1 ||
+        edit.clips[c.id]?.speeds?.some(v=>v.from<s.from+s.frames)) throw Error('Invalid camera insert '+s.id)
+    const protect=[...c.impacts.map(t=>t-c.at),...(c.marks??[]).filter(m=>['fire','bomb_planted','last-teammate'].includes(m.kind)).map(m=>Math.round((m.tick-c.start)*60/64))]
+    if (protect.some(f=>f>=s.from-18 && f<s.from+s.frames+18) ||
+        [...(c.inserts??[]),c.external].some(v=>v && v.from<s.from+s.frames && s.from<v.from+v.frames))
+      throw Error('Camera insert overlaps protected action or view '+s.id)
+    ;(c.inserts??=[]).push({id:s.id,role:s.role,from:s.from,frames:s.frames,factor:1})
   }
   return {plan,edit:ok.length?edit:custom}
 }

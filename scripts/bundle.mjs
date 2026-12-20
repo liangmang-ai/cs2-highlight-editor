@@ -1,6 +1,6 @@
 // A clean, self-contained directory. Only the root file is a skill entry.
 import { cpSync, mkdirSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -11,7 +11,8 @@ mkdirSync(folder)
 for (const file of ['SKILL.md', 'references', 'scripts', 'test', 'package.json', 'package-lock.json']) {
   cpSync(join(root, file), join(folder, file), {
     recursive: true,
-    filter: (path) => !path.endsWith('bundle.mjs'),
+    filter: path => !['bundle.mjs', '__pycache__'].includes(basename(path)) &&
+      !/\.(?:py[cod]|dem|zip|mp[34]|mkv|mov|avi|wav|flac|info\.json)$/i.test(path),
   })
 }
 console.log(folder)

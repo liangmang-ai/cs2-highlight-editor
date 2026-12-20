@@ -1,8 +1,10 @@
+import { reviewedTrial } from './playback.mjs'
+import { reactionView } from './rhythm.mjs'
 import parser from '@laihoe/demoparser2'
 import { capture, gamePatch } from './record.mjs'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
-import { mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 
 // A camera axis through the victim, never a claim of measured projectile motion.
 export function axis(events, player, tick) {
@@ -23,10 +25,11 @@ export function axis(events, player, tick) {
 export function storyboard(plan) {
   const shots=[]
   const clips=plan.clips.filter(c=>!c.replay && !c.handoff)
+  const study = plan.creator?.uid === '3706935534684514'
   const intro=clips.find(c=>c.camera && c.camera.frames>=30)
   if (intro) shots.push({id:intro.id,kind:'orbit',source:intro.source,slot:intro.slot,
     start:intro.start,end:intro.start+Math.ceil(intro.camera.frames*64/60)+3,
-    frames:intro.camera.frames,command:'agy_world_orbit '+intro.camera.frames*5+' -38 14 112 51 14 1'})
+    frames:intro.camera.frames,command:'agy_world_orbit '+intro.camera.frames*5+(study ? ' -58 -12 100 66 5 1' : ' -38 14 112 51 14 1')})
   let budget = (plan.limitFrames ?? plan.frames) - plan.frames
   const events=new Map()
   for(const c of clips) {
@@ -49,7 +52,7 @@ export function storyboard(plan) {
     budget -= (factor-1)*frames
     return factor
   }
-  if (intro) shots[0].factor = speed(intro.camera.frames,3)
+  if (intro) shots[0].factor = speed(intro.camera.frames,study ? 1 : 3)
   function insert(c,from,frames,maximum,pose) {
     if (!c || frames<24 || shots.some(s=>s.id===c.id)) return
     const start=c.start+Math.round(from*64/60)
@@ -57,6 +60,16 @@ export function storyboard(plan) {
     if(shots.some(s=>s.source===c.source && s.start<end+2 && s.end>start-2)) return
     shots.push({id:c.id,source:c.source,slot:c.slot,kind:'cutaway',start,end,from,frames,
       factor:speed(frames,maximum),command:'agy_world_orbit '+frames*5+' '+pose})
+  }
+  if (study) for (const c of clips) {
+    const view=c.reaction
+    if (!view || !/^[1-9]\d{16}$/.test(view.target) || !Number.isInteger(view.slot) || view.slot<1) continue
+    const window=reactionView(c)
+    if (!window) continue
+    const {from,frames}=window
+    insert(c,from,frames,1,'-56 -35 132 101 23 12')
+    const take=shots.find(s=>s.id===c.id && s.kind==='cutaway' && s.from===from)
+    if(take) { take.subject=view.target; take.slot=view.slot }
   }
   const end=clips.at(-1)
   if(end && end===plan.clips.at(-1) && end.impacts.length && !end.outcome) {
@@ -70,26 +83,80 @@ export function storyboard(plan) {
     const lead=Math.floor(((fire??c.end)-c.start)*60/64)-20
     insert(c,0,Math.min(lead,cap,c.frames-20),factor,pose)
   }
+  // A clutch can span more than one camera window within a single POV take.
+  // Keep the original source clock. These optional inserts never retime a shot.
+  if (study && plan.selected?.length===1 && plan.selected[0].converted) {
+    let seq=plan.clips.length
+    for (const c of clips) {
+      const at=kind=>{const m=c.marks?.find(m=>m.kind===kind);return m && Math.round((m.tick-c.start)*60/64)}
+      const protect=[...c.impacts.map(x=>x-c.at),...(c.marks??[]).filter(m=>['fire','bomb_planted','last-teammate'].includes(m.kind)).map(m=>Math.round((m.tick-c.start)*60/64))]
+      function bridge(from,frames,pose,role){
+        if (!Number.isInteger(from)||from<0||frames<36||from+frames>c.frames||
+            protect.some(x=>x>=from-18 && x<from+frames+18)) return
+        const start=c.start+Math.round(from*64/60)
+        const end=start+Math.ceil(frames*64/60)+3
+        if(shots.some(s=>s.source===c.source && s.start<end+2 && s.end>start-2)) return
+        shots.push({id:'p1_'+(++seq),owner:c.id,source:c.source,slot:c.slot,kind:'bridge',role,start,end,from,frames,
+          factor:1,command:'agy_world_orbit '+frames*5+' '+pose})
+      }
+      const plant=at('bomb_planted'), flash=at('throw-flashbang')
+      if(c===clips[0] && at('last-teammate')>=96) bridge(0,74,'-32 -8 92 61 16 1','entry')
+      if(plant>=180) bridge(plant-164,132,'-66 4 74 57 8 -17','plant')
+      if(flash!==undefined) bridge(flash+18,136,'-84 -15 78 55 11 4','retake')
+    }
+  }
   return shots
 }
 
+// Only substitute a camera path on a previously planned orbit. Timing, source,
+// owner and all protected actions remain governed by the original storyboard.
+export function applyRails(shots, rails) {
+  if (!rails || typeof rails !== 'object' || Array.isArray(rails)) throw Error('Invalid world-rails.json')
+  const byId = new Map(shots.map(shot => [shot.id, shot]))
+  for (const id of Object.keys(rails)) {
+    if (!byId.get(id)?.command?.startsWith('agy_world_orbit ')) throw Error('Not an orbit: '+id)
+  }
+  return shots.map(shot => {
+    if (!Object.hasOwn(rails, shot.id)) return shot
+    const row = rails[shot.id]
+    const fail = () => { throw Error('Invalid rail for '+shot.id) }
+    if (!Array.isArray(row) || row.length !== 11 ||
+        !row.every(x => Number.isFinite(x) && Math.abs(x) < 1e7 && !String(x).includes('e'))) fail()
+    const [x, y, , tx, ty, , ax, ay, , f0, f1] = row
+    const dx = tx - x, dy = ty - y
+    const u = Math.max(0, Math.min(1, ((ax-x)*dx + (ay-y)*dy) / (dx*dx + dy*dy || 1)))
+    if (Math.hypot(ax-x-u*dx, ay-y-u*dy) < 8 || Math.min(f0,f1)<20 || Math.max(f0,f1)>110) fail()
+    const frames = Number(shot.command.split(' ')[1])
+    if (!Number.isSafeInteger(frames) || frames < 2) fail()
+    return { ...shot, command: ['agy_world_rail', frames, ...row].join(' ') }
+  })
+}
+
 export async function film(dir,plan,args) {
-  const shots=storyboard(plan)
+  const patch=gamePatch(args.cs2)
+  for (const source of plan.sources.filter((s,i)=>plan.clips.some(c=>c.source===i))) {
+    const header=parser.parseHeader(source.path)
+    if (String(header.patch_version)!==String(source.version) || header.map_name!==source.map ||
+        (String(source.version)!==patch && !reviewedTrial(args['verified-trial'],source,patch)))
+      throw Error('Unverified world source or game version. Kept original plan.')
+  }
+  const path=join(dir,'world-rails.json')
+  const shots=applyRails(storyboard(plan),existsSync(path) ?
+    JSON.parse(readFileSync(path,'utf8').replace(/^\uFEFF/,'')) : {})
+  for(const c of shots) if(!/^p\d+_\d+$/.test(c.id)
+      || ![c.start,c.end,c.frames].every(Number.isSafeInteger)) throw Error('Invalid world take or unverified game patch')
   const dest=join(dir,'world')
   mkdirSync(dest,{recursive:true})
   writeFileSync(join(dest,'shots.json'),JSON.stringify(shots,null,2),{flag:'wx'})
   if(!shots.length) return console.warn('No eligible world camera. Review POV.')
   if(!/^[1-9]\d{16}$/.test(plan.player)) throw Error('Invalid target')
-  const patch=gamePatch(args.cs2)
-  for(const c of shots) if(String(plan.sources[c.source].version)!==patch || !/^p\d+_\d+$/.test(c.id)
-      || ![c.start,c.end,c.frames].every(Number.isSafeInteger)) throw Error('Invalid world take')
-  await capture(dest,{sources:plan.sources,clips:shots.map(c=>({...c,target:plan.player}))},args)
+  await capture(dest,{sources:plan.sources,clips:shots.map(c=>({...c,target:c.subject??plan.player}))},args)
   for(const c of shots) {
     const folder=join(dest,c.id)
     const videos=readdirSync(folder,{recursive:true}).filter(f=>f.endsWith('.mp4'))
     if(videos.length!==1) throw Error('Check take '+folder)
     execFileSync('ffmpeg',['-v','error','-n','-i',join(folder,videos[0]),'-vf',
-      'fps=24,scale=384:216,tile=5x6','-frames:v','1',join(dest,c.id+'.jpg')])
+      'fps=60,trim=end_frame='+c.frames+',scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2,tile=5x6','-q:v','3',join(dest,c.id+'-%03d.jpg')])
   }
   console.log('Review world/*.jpg. Put accepted IDs in world/approved.json, then --render.')
 }

@@ -1,3 +1,4 @@
+import { flashProfile } from './rhythm.mjs'
 import { execFileSync } from 'node:child_process'
 import { resolve } from 'node:path'
 
@@ -7,7 +8,7 @@ const bins = 200
 const limit = 600
 const tolerance = 50 // milliseconds
 
-function analyze(path) {
+function analyze(path, bass=false) {
   let pcm
   try {
     pcm = execFileSync(
@@ -22,6 +23,7 @@ function analyze(path) {
         resolve(path),
         '-map',
         '0:a:0',
+        ...(bass ? ['-af','lowpass=f=150:p=2'] : []),
         '-t',
         String(limit),
         '-ac',
@@ -94,6 +96,35 @@ function nearest(hits, target) {
   return hits[lo]
 }
 
+
+// Verify a return of sustained low-end rhythm. A lone spike after silence
+// does not qualify. Do not apply a tempo estimate across the whole song.
+export function bassReturn(power, peaks, bin) {
+  if (bin < bins || peaks.length < 4) return
+  const lead = nearest(peaks,bin)
+  if (Math.abs(lead.bin-bin)>8 || lead.strength<.22) return
+  let best
+  for (let step=64;step<=134;step++) {
+    if (lead.bin<step*3 || lead.bin+2*step+8>=power.length) continue
+    const next=nearest(peaks,lead.bin+step)
+    const third=nearest(peaks,lead.bin+2*step)
+    const err=Math.abs(next.bin-lead.bin-step)+Math.abs(third.bin-lead.bin-2*step)
+    if (err>10 || Math.min(next.strength,third.strength)<.2) continue
+    const mean=(start,end)=>{
+      let total=0
+      for(let i=start;i<end;i++) total+=power[i]
+      return total/(end-start)
+    }
+    const x=lead.bin
+    const before=mean(x-step*2,x-6)
+    const after=mean(x,x+step*2)
+    if (!(after>1e-7) || before>after*.48) continue
+    const value=(1-before/after)*(next.strength+third.strength)/2*(1-err/16)
+    if (!best || value>best.value) best={value,step,bins:[x,next.bin,third.bin],ratio:before/after}
+  }
+  return best
+}
+
 export function alignMusic(path, plan) {
   const { frames, dropFrame, clips } = plan
   if (
@@ -119,6 +150,8 @@ export function alignMusic(path, plan) {
       .flatMap((c) => [...(c.impacts ?? []), ...(c.outcomeFrame == null ? [] : [c.outcomeFrame])]),
   )
   secondary.delete(dropFrame)
+  const low = flashProfile(plan) ? analyze(path,true) : undefined
+  const kicks = low && transients(low)
   let best
   let top = -Infinity
   for (const hit of hits) {
@@ -139,12 +172,19 @@ export function alignMusic(path, plan) {
       matches.push({ frame, onset: other.bin / bins, errorMs: Math.round(errorMs * 10) / 10 })
     }
     const coverage = fit / Math.max(1, secondary.size)
-    const score = hit.strength + 0.12 * hit.contrast + 0.8 * coverage
+    const section = low && bassReturn(low,kicks,hit.bin)
+    const score = hit.strength + 0.12 * hit.contrast + 0.8 * coverage + (section ? .18+.42*section.value : 0)
     if (score <= top) continue
     top = score
     best = {
       drop,
       method: 'transient-match',
+      ...(section && { section:{
+        type:'bass-return', localPeriodMs:section.step*5,
+        beforeAfterPower:Number(section.ratio.toFixed(3)),
+        anchors:section.bins.map(b=>Math.round(dropFrame+(b-hit.bin)*60/bins))
+          .filter(f=>f>=0 && f<frames),
+      }}),
       confidence: hit.strength >= 0.6 && coverage >= 0.5 ? 'high' : 'medium',
       onsetCount: hits.length,
       secondaryCount: secondary.size,

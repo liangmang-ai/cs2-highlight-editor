@@ -103,6 +103,17 @@
   mirv.events.cViewRenderSetupView.on(NS, () => {
     if (!shot) return
     if (shot.kind === 'line') return lineView(shot, advance())
+    if (shot.kind === 'rail') {
+      const t = advance()
+      const [x0, y0, z0, x1, y1, z1, ax, ay, az, f0, f1] = shot.values
+      const x = x0 + t * (x1 - x0)
+      const y = y0 + t * (y1 - y0)
+      const z = z0 + t * (z1 - z0)
+      return {
+        x, y, z, rX: Math.atan2(z - az, Math.hypot(ax - x, ay - y)) / rad,
+        rY: Math.atan2(ay - y, ax - x) / rad, rZ: 0, fov: f0 + t * (f1 - f0),
+      }
+    }
     if (!targetSteamId) return
     const eye = readTarget()
     if (!eye) return
@@ -148,10 +159,10 @@
     const id = args.argV(1).trim()
     if (!/^[1-9][0-9]{0,19}$/.test(id)) {
       targetSteamId = ''
-      if (shot && shot.kind !== 'line') stop()
+      if (shot && shot.kind !== 'line' && shot.kind !== 'rail') stop()
       return mirv.message('[agy_world_cam] Expected a decimal SteamID64\n')
     }
-    if (targetSteamId !== id && shot && shot.kind !== 'line') {
+    if (targetSteamId !== id && shot && shot.kind !== 'line' && shot.kind !== 'rail') {
       shot.anchor = null
       shot.index = 0
     }
@@ -235,13 +246,36 @@
     })
   })
 
+  // Aim at a doorway, not a pawn. Equal endpoints give a locked camera.
+  const railCmd = new AdvancedfxConCommand((args) => {
+    const usage = 'Usage: agy_world_rail <frames> <x0 y0 z0> <x1 y1 z1> <aimX aimY aimZ> <fov0 fov1>'
+    if (args.argC() !== 13) return reject(usage)
+    const numbers = []
+    for (let i = 1; i < 13; i++) {
+      const token = args.argV(i).trim()
+      if (!token || !Number.isFinite(Number(token))) return reject(usage)
+      numbers.push(Number(token))
+    }
+    const [frames, ...values] = numbers
+    const [x, y, , x1, y1, , ax, ay, , f0, f1] = values
+    if (!Number.isSafeInteger(frames) || frames < 2 ||
+        !values.every(v => Math.abs(v) < 1e7) ||
+        Math.min(f0, f1) < 20 || Math.max(f0, f1) > 110) return reject(usage)
+    // Reject a pan singularity anywhere on the segment, including between samples.
+    const dx = x1 - x, dy = y1 - y
+    const u = Math.max(0, Math.min(1, ((ax - x) * dx + (ay - y) * dy) / (dx * dx + dy * dy || 1)))
+    if (Math.hypot(ax - x - u * dx, ay - y - u * dy) < 8) return reject(usage)
+    arm({ kind: 'rail', frames, values, curve: 'smooth' })
+  })
+
   const stopCmd = new AdvancedfxConCommand(stop)
   // Strong references protect these console commands from QuickJS collection.
-  globalThis[NS] = { targetCmd, orbitCmd, moveCmd, lineCmd, stopCmd }
+  globalThis[NS] = { targetCmd, orbitCmd, moveCmd, lineCmd, railCmd, stopCmd }
   targetCmd.register('agy_world_target', 'Set target SteamID64 for world-space moves')
   orbitCmd.register('agy_world_orbit', 'Orbit <frames> [deg0 deg1 dist0 dist1 z0 z1]')
   moveCmd.register('agy_world_move', 'Move <push|pull|truck|arc> <frames> [side] [curve] [scale]')
   lineCmd.register('agy_world_line', 'Replay camera <frames> <x0> <y0> <z0> <x1> <y1> <z1> [side]')
+  railCmd.register('agy_world_rail', 'World-space track with a fixed aim point and two FOVs')
   stopCmd.register('agy_world_stop', 'Release the world-space camera override')
   mirv.message('[agy_world_cam] Loaded!\n')
 }

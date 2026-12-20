@@ -216,3 +216,26 @@ test('invalid line inputs release the previous override instead of recording a s
     assert.equal(view(), undefined)
   }
 })
+
+test('world rail holds the doorway independently of a moving player', () => {
+  const { cmd, view } = createCamera(false)
+  cmd('agy_world_rail 3 0 0 10 20 0 20 10 50 15 80 60')
+  near(view().x, 0)
+  cmd('agy_world_target ' + steam)
+  const mid = view()
+  near(mid.x, 10)
+  near(mid.rY, 90)
+  near(mid.rX, 0)
+  near(mid.fov, 70)
+  const end = view()
+  near(end.x, 20)
+  assert.deepEqual(view(), end)
+  cmd('agy_world_stop')
+  assert.equal(view(), undefined)
+  for (const bad of ['2 0 0 0 40 0 0 20 0 0 50 50','2 0 0 0 0 0 0 200 0 0 1 1','1','3 0 0 0 0 0 0 200 0 0 NaN 50']) {
+    cmd('agy_world_rail 2 0 0 0 0 0 0 200 0 0 60 60')
+    assert.deepEqual(view(), view())
+    cmd('agy_world_rail ' + bad)
+    assert.equal(view(), undefined)
+  }
+})

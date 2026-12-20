@@ -1,3 +1,4 @@
+import { activeVideoFile, gameArgs, rememberDisplay } from './display.mjs'
 import { accessSync, constants, copyFileSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -62,7 +63,7 @@ export function configs(name, dir, clips) {
       boot.push('mirv_cmd addAtTick ' + tick + ' exec ' + file)
     }
     if(world && (!/^[1-9]\d{16}$/.test(c.target) ||
-      !/^agy_world_(line|orbit)( -?\d+(\.\d+)?)+$/.test(c.command))) throw Error('Invalid camera')
+      !/^agy_world_(line|orbit|rail)( -?\d+(\.\d+)?)+$/.test(c.command))) throw Error('Invalid camera')
     schedule(prep, 'prep', [...pov, 'host_framerate 300', ...(world ? ['agy_world_target '+c.target,'cl_drawhud 0','r_drawviewmodel 0'] : [])])
     schedule(c.start, 'start', [
       ...pov,
@@ -113,6 +114,7 @@ export async function capture(dir, plan, args) {
     const name = 'hl_' + randomBytes(6).toString('hex')
     const files = configs(name, dir, clips)
     const owned = []
+    const restore = rememberDisplay(activeVideoFile(), join(dir, name + '.display.json'))
     try {
       const demo = join(game, name + '.dem')
       copyFileSync(source.path, demo, constants.COPYFILE_EXCL)
@@ -133,9 +135,7 @@ export async function capture(dir, plan, args) {
           '-programPath',
           exe,
           '-cmdLine',
-          '-steam -worldwide -insecure +sv_lan 1 -console -novid -window -w 1920 -h 1080 +exec ' +
-            name +
-            '.cfg',
+          gameArgs(name),
         ],
         { cwd: dirname(loader), stdio: 'ignore' },
       )
@@ -156,13 +156,15 @@ export async function capture(dir, plan, args) {
         try {
           accessSync(join(dir, c.id))
         } catch (error) {
+          if (c.optionalReverse) { console.warn('Missing unapproved reverse. Keeping POV.'); continue }
           if (!c.id.endsWith('_team')) throw error
           console.warn('Missing optional teammate take. Keeping the thrower POV for', c.id)
         }
       }
     } finally {
-      if (!running()) for (const path of owned) unlinkSync(path)
-      else console.warn('Active client. Retained staging files:', owned)
+      if (!running()) {
+        try { restore(running) } finally { for (const path of owned) unlinkSync(path) }
+      } else console.warn('Active client. Kept staging files and numeric display snapshot:', name, owned)
     }
   }
 }

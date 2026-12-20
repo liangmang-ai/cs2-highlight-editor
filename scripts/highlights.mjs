@@ -1,3 +1,6 @@
+import { trial, reviewedTrial } from './playback.mjs'
+import { previewRhythm } from './rhythm.mjs'
+import { focusRound, withLead, shapeCreator } from './creator.mjs'
 import { parseArgs } from 'node:util'
 import { readFileSync, writeFileSync, mkdirSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -15,7 +18,7 @@ const { values: args, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     ...Object.fromEntries(
-      ['world', 'player', 'patch', 'seconds', 'out', 'cs2', 'hlae', 'bgm', 'drop', 'render', 'edit'].map(
+      ['trial', 'verified-trial', 'round', 'expect', 'creator', 'world', 'player', 'patch', 'seconds', 'out', 'cs2', 'hlae', 'bgm', 'drop', 'render', 'edit'].map(
         (k) => [k, { type: 'string' }],
       ),
     ),
@@ -27,7 +30,10 @@ const { values: args, positionals } = parseArgs({
 
 const usage = `node scripts/highlights.mjs <demo.dem> [...] --list
 node scripts/highlights.mjs <demo.dem> [...] --player <SteamID64|name> [--seconds 45] [--out highlights] [--patch 14201]
+  Optional: --round 13 [--expect de_inferno:usp_silencer:4:4:XANTARES] [--creator 3706935534684514]
   Add --cs2 <cs2.exe> --hlae <HLAE.exe> for offline POV and world shots. Review before --render.
+node scripts/highlights.mjs --trial <locked plan folder> --cs2 <cs2.exe> --hlae <HLAE.exe> [--out trial-folder]
+  After inspection, add --verified-trial <trial-folder> to the recording command for the same file and client.
 node scripts/highlights.mjs --world <existing output folder> --cs2 <cs2.exe> --hlae <HLAE.exe>
 node scripts/highlights.mjs --render <existing output folder> [--bgm music.wav [--drop 12.3]] [--edit edit.json]`
 
@@ -47,6 +53,7 @@ function analyze(file, source, player) {
       'bomb_exploded',
       ...utilityEvents,
       'weapon_reload',
+      'bomb_pickup',
       'bomb_beginplant',
       'bomb_planted',
       'bomb_begindefuse',
@@ -105,18 +112,31 @@ function analyze(file, source, player) {
       views = parser.parseTicks(file, ['yaw', 'pitch', 'is_alive'], sampled, [player])
     }
   }
-  return annotate(
+  const annotated = annotate(
     plays,
     events,
     player,
     views.filter((r) => r.steamid === player),
     views,
   )
+  if (args.creator !== undefined && args.round !== undefined) {
+    const budget = Math.floor(Number(args.seconds ?? 45)*60)
+    return annotated.map(p => p.round === Number(args.round) ? withLead(p, events, player, budget) : p)
+  }
+  return annotated
 }
 
 async function main() {
   if (args.help) return console.log(usage)
+  if (args.trial !== undefined) {
+    if (!args.trial || positionals.length || Object.keys(args).some(k=>!['trial','cs2','hlae','out'].includes(k)))
+      throw Error('Use --trial with only --cs2, --hlae and optional --out.')
+    return trial(resolve(args.trial),args)
+  }
   const dir = resolve(args.render ?? args.world ?? args.out ?? 'highlights')
+  if ((args.render || args.world || args.list) && [args.round, args.expect, args.creator].some(v => v !== undefined))
+    throw Error('Use --round, --expect and --creator when creating a plan only.')
+  if (args.round !== undefined && positionals.length !== 1) throw Error('Use one .dem with --round.')
   if (args.world) return film(dir, JSON.parse(readFileSync(join(dir,'plan.json'),'utf8')), args)
   const drop = args.drop === undefined ? undefined : Number(args.drop)
   if (drop !== undefined && (!Number.isFinite(drop) || drop < 0 || !args.bgm || !args.drop.trim()))
@@ -136,12 +156,18 @@ async function main() {
   if (recording && !(args.cs2 && args.hlae)) throw Error('Pass both --cs2 and --hlae')
   const patch = recording ? gamePatch(args.cs2) : args.patch
   const sources = []
+  let planOnly=false
   for (const path of new Set(positionals.map((p) => realpathSync(p)))) {
     if (!/\.dem$/i.test(path)) throw Error('Extract the .dem first: ' + path)
     const { patch_version: version, map_name: map } = parser.parseHeader(path)
-    if (patch && String(version) !== patch) {
-      console.warn('Skipping incompatible patch', version, path)
-      continue
+    if (patch && String(version) !== patch &&
+        !(recording && reviewedTrial(args['verified-trial'],{path,version,map},patch))) {
+      if (!recording || !args.round || args.list) {
+        console.warn('No verified playback for patch',version,path)
+        continue
+      }
+      planOnly=true
+      console.warn('Saving locked round without launching CS2. Demo',version,'client',patch)
     }
     const players = parser.parsePlayerInfo(path).filter((p) => /^[1-9]\d{16}$/.test(p.steamid))
     console.log(path, map, version)
@@ -167,7 +193,8 @@ async function main() {
     const multi = play.hits.length >= 2 ? 6 + 3 * (play.hits.length - 2) : 0
     play.score += Math.min(3, front) * 2 + multi + (play.rapid ? 3 : 0)
   }
-  const cut = assemble(plays, seconds, 'auto')
+  const focused = focusRound(plays, sources, args)
+  const cut = assemble(focused, seconds, 'auto')
   const plan = direct(
     {
       player,
@@ -177,6 +204,11 @@ async function main() {
     },
     args.seconds === undefined ? 51 : seconds,
   )
+  if (args.creator !== undefined) {
+    shapeCreator(plan, args.creator)
+    plan.creator.rhythm = previewRhythm(plan)
+  }
+  if (planOnly) plan.playback={status:'unverified',client:patch,source:String(sources[0].version)}
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'plan.json'), JSON.stringify(plan, null, 2) + '\n', { flag: 'wx' })
   console.table(
@@ -196,6 +228,11 @@ async function main() {
     console.table(plan.clips.map(({ id, treatment, reason }) => ({ id, treatment, reason })))
   console.log(join(dir, 'plan.json'), plan.frames / 60, 's before finishing')
   if (!recording && music) console.warn('Planning only. Pass --bgm again with --render to mix.')
+  if (planOnly) {
+    console.warn('No recording. Retained plan. A short --trial requires an explicit playback request.')
+    process.exitCode=2
+    return
+  }
   if (recording) {
     await capture(dir, plan, args)
     await film(dir, plan, args)

@@ -2,6 +2,10 @@
 
 命令从包含 `package.json` 的技能根目录运行。只使用一个技能目录。在新的工作目录里写成片，传绝对路径。需要 Node.js 20.1+、npm，导出需要 PATH 中的 FFmpeg 和 ffprobe。首次运行在技能根执行 `npm ci`。调用时将示例路径换成真实文件。
 
+## 显示设置
+
+采集继承玩家原显示设置，禁止给试播或正式录制追加指定分辨率、窗口或刷新率的参数。4:3 视频在后期等比缩放到 1920×1080 的画布，默认两侧留边。脚本通过当前 Steam 的活动账号定位 730/local/cfg/cs2_video.txt。每场启动前保存 hl_*.display.json。正常退出后如有变动只恢复原有显示字段，其他画质选项保持现状。异常断电或仍有活动客户端时先等待游戏关闭，再人工比对快照。配置缺失或不可读时先检查 Steam 登录和游戏路径，不要写入猜测的分辨率。
+
 ## 输入与计划
 
 - 只用用户指定的文件或目录。完美录像常见于 Windows 的 `%APPDATA%\Wmpvp\demo`。先把指定压缩包里的 .dem 解到本次独立目录，保留原件。只传解出的 .dem，可一次传多份。用于正常 64 tick 的 5v5 SourceTV 录像。
@@ -18,6 +22,18 @@ node scripts/highlights.mjs a.dem b.dem --player "玩家名" --seconds 45 --out 
 
 - `plan.json` 记录源时钟，`ranked` 是候选，`selected` 是入选顺序，`sources` 含本机路径。`clips[].source` 从 0 起，`start/end` 是 64 tick 左闭右开源区间，`at/frames/impacts` 是精修前 60 fps 帧号。`treatment/reason` 解释每一镜，`auto` 为拟用的剪法，`details` 列出录制后待检查的候选。`slowCandidate` 仅为预算允许时的首选，可能落选。分享前去掉非必要的本机路径和玩家标识。
 - `timeline.json` 记录渲染后实际时钟，`at/frames/impacts/dropFrame` 已重新计算。两视角重复同一次命中，统计时排除 `replay`。看 `reviews[].action` 和 `vision.html` 复核构图，`assessment.ok` 标记是否真的慢放，`cameraUsed` 标明是否接入已审的外景，`music` 记录配乐对齐结果。详见[精修规则](finishing.md)。
+
+## 跨版本短试录
+
+先只传原件与选手、回合和阵容生成 plan.json。指定回合录制遇到版本差异时，程序会保留计划并以状态码 2 退出，不启动游戏。版本号不相同表示尚待验证。同一客户端明确拒绝的文件停在计划阶段。每次启动都要遵守显示保护。只在用户允许且有理由认为该原件可回放时，才做一次短试录。不要自动下载历史客户端或改动 Steam 分支。
+
+```powershell
+node scripts/highlights.mjs --trial "plan-r10" --cs2 "$cs2" --hlae "$hlae" --out "trial-r10"
+```
+
+只接受单份 Demo 的单回合。优先选一组相邻击杀，录制窗口最多 177 tick。该时长是源区间，实际启动、跳转和写盘需要更长时间。若版本不支持，调度可能无法执行，需检查客户端状态。只在退出后核对并恢复显示配置。
+
+检查 trial-r10/p1_1/take0000 的视角、击杀顺序、原声、实际清晰度和显示快照。全部吻合后由审片者把 trial.json 中 reviewed 改为 true。使用同一份素材、相同回合参数及新输出目录，给正式录制命令增加 `--verified-trial "trial-r10"`。补录 --world 时也传相同参数。验证绑定原件路径、大小、修改时间、地图、副本版本和客户端版本，并复核试录视频与声音的长度记录。不能把另一张图的成功记录当成放行凭证。
 
 ## 从 demo 到 MP4（录制、审片、合成）
 

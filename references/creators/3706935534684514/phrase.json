@@ -1,0 +1,57 @@
+[
+  {
+    "title": "Royalty",
+    "start": 43.5,
+    "duration": 223.52,
+    "tail": 270,
+    "groups": [
+      {
+        "role": "entry",
+        "handle": [
+          95,
+          125
+        ],
+        "events": [
+          {
+            "frame": 150,
+            "cue": 48,
+            "name": "makazze"
+          }
+        ]
+      },
+      {
+        "role": "retake",
+        "handle": [
+          45,
+          110
+        ],
+        "events": [
+          {
+            "frame": 774,
+            "cue": 60,
+            "name": "iM"
+          },
+          {
+            "frame": 799,
+            "cue": 60.42,
+            "name": "b1t"
+          }
+        ]
+      },
+      {
+        "role": "flash turn",
+        "handle": [
+          0,
+          63
+        ],
+        "events": [
+          {
+            "frame": 1431,
+            "cue": 72,
+            "name": "w0nderful"
+          }
+        ]
+      }
+    ]
+  }
+]

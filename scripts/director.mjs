@@ -194,6 +194,13 @@ export function conform(plan, custom, checkSlow) {
   }
   for (const clip of result.clips) {
     const space = mixSpace(clip)
+    if (!space && plan.creator?.uid==='3706935534684514' && !clip.replay &&
+        clip.treatment==='pistol' && clip.impacts.length>=2) {
+      const hits=clip.impacts
+      let i=hits.length-1
+      while (i>0 && hits[i]-hits[i-1]<=90) i--
+      if (i<hits.length-1) clip.space={from:Math.max(clip.at,hits[i]-8),to:hits.at(-1),gain:.55,reason:'pistol-run'}
+    }
     if (space) clip.space = space
   }
   return { ...result, applied: edits, assessment, reviews }

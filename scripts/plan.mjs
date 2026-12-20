@@ -7,6 +7,14 @@ const ticks = (seconds) => Math.round(rate * seconds)
 const gun = (event) => event.weapon?.replace(/^weapon_/, '')
 const validTeam = (team) => team === 2 || team === 3
 
+// demoparser2 emits side labels on some tournament demos, including
+// the Singapore Major. Normalize once before evaluating objectives or clutches.
+export function winnerTeam(winner) {
+  if (winner === 'T' || winner === '2') return 2
+  if (winner === 'CT' || winner === '3') return 3
+  return validTeam(winner) ? winner : null
+}
+
 function facing(e) {
   if (![e.attacker_X, e.attacker_Y, e.user_X, e.user_Y, e.user_yaw].every(Number.isFinite)) return false
   const bearing = (Math.atan2(e.attacker_Y - e.user_Y, e.attacker_X - e.user_X) * 180) / Math.PI
@@ -124,6 +132,22 @@ function roundPlay(round, roster, player, mode) {
     }
   }
   const converted = clutch >= 2 && won && !died
+  // Preserve tactical beats even when they did not earn a utility assist.
+  const staging = []
+  if (auto) for (const e of events) {
+    if (e.user_steamid === player) {
+      if (e.event_name==='weapon_fire' && ['hegrenade','flashbang','smokegrenade','incgrenade','molotov'].includes(gun(e)))
+        staging.push({kind:'throw-'+gun(e),tick:e.tick})
+      if (['bomb_planted','bomb_pickup','hegrenade_detonate','flashbang_detonate','smokegrenade_detonate','inferno_startburn'].includes(e.event_name))
+        staging.push({kind:e.event_name,tick:e.tick})
+    }
+    if (e.event_name==='player_death' && e.attacker_team_num===team && e.attacker_steamid!==player && e.user_team_num!==team)
+      staging.push({kind:'ally-kill',tick:e.tick})
+  }
+  if (converted) {
+    const loss=deaths.findLast(e=>e.user_team_num===team && e.tick<clutchTick)
+    if (loss) staging.push({kind:'last-teammate',tick:loss.tick})
+  }
   const actions = events.filter(
     (e) =>
       e.user_steamid === player &&
@@ -224,6 +248,7 @@ function roundPlay(round, roster, player, mode) {
   return {
     round: live.total_rounds_played + 1,
     won,
+    ...(staging.length ? {staging} : {}),
     clutch,
     converted,
     rapid,
@@ -269,7 +294,7 @@ export function findPlays(events, snapshots, player, mode = 'montage') {
     if (e.event_name === 'round_freeze_end') round = { live: e, events: [] }
     if (!round) continue
     if (e.event_name === 'round_end') {
-      const play = roundPlay({ ...round, result: e }, roster, player, mode)
+      const play = roundPlay({ ...round, result: { ...e, winner:winnerTeam(e.winner) } }, roster, player, mode)
       if (play) plays.push(play)
       round = null
     } else round.events.push(e)
